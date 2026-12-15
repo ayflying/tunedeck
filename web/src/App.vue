@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { datasetApi, jobApi, systemApi } from '@/api/endpoints'
 import AuthGate from '@/components/AuthGate.vue'
+import BrandLogo from '@/components/BrandLogo.vue'
 import DashboardPanel from '@/components/DashboardPanel.vue'
 import DatasetPanel from '@/components/DatasetPanel.vue'
 import GpuStatusBar from '@/components/GpuStatusBar.vue'
@@ -121,7 +122,7 @@ onUnmounted(() => {
   <div v-else class="app-shell">
     <aside class="sidebar">
       <div class="side-brand">
-        <span class="brand-badge">TD</span>
+        <BrandLogo :size="36" />
         <div>
           <div class="brand-title">TuneDeck</div>
           <div class="brand-sub">模型微调控制台</div>
@@ -254,19 +255,6 @@ onUnmounted(() => {
   padding: 4px 6px 18px;
   border-bottom: 1px solid var(--line-subtle);
   margin-bottom: 14px;
-}
-
-.brand-badge {
-  width: 34px;
-  height: 34px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: #fff;
-  font-family: var(--font-mono);
-  font-weight: 700;
-  font-size: 13px;
-  display: grid;
-  place-items: center;
 }
 
 .brand-title {

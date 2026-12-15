@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="TuneDeck Logo">
+  <defs>
+    <!-- 品牌主背景渐变：贴合 TuneDeck 现代钴蓝与午夜深蓝体系 -->
+    <linearGradient id="td-bg" x1="6" y1="2" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="48%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#1e3a8a" />
+    </linearGradient>
+    <!-- 顶部微弱光泽，保持通透但不泛灰 -->
+    <radialGradient id="td-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(18 10) rotate(45) scale(38)">
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#93c5fd" stop-opacity="0" />
+    </radialGradient>
+    <!-- 中央主调优通道高亮渐变 -->
+    <linearGradient id="td-active-mid" x1="32" y1="22" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#ffffff" />
+    </linearGradient>
+  </defs>
+
+  <!-- 满幅圆角徽章底座（贴合画布边缘，避免小尺寸缩放或加阴影时出现透明白边） -->
+  <rect x="0" y="0" width="64" height="64" rx="15" fill="url(#td-bg)" />
+  <rect x="0" y="0" width="64" height="64" rx="15" fill="url(#td-glow)" />
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5" />
+
+  <!-- 微调收敛拟合曲线（串联三通道参数节点，体现模型调优） -->
+  <path
+    d="M 18 35 C 23 35, 25 22, 32 22 C 39 22, 40 31, 46 31"
+    stroke="#bae6fd"
+    stroke-opacity="0.48"
+    stroke-width="2.2"
+    stroke-linecap="round"
+  />
+
+  <!-- 三通道控制台滑轨底槽 -->
+  <g stroke="#ffffff" stroke-opacity="0.28" stroke-width="3.6" stroke-linecap="round">
+    <line x1="18" y1="15" x2="18" y2="49" />
+    <line x1="32" y1="15" x2="32" y2="49" />
+    <line x1="46" y1="15" x2="46" y2="49" />
+  </g>
+
+  <!-- 已激活参数电平段 -->
+  <line x1="18" y1="35" x2="18" y2="49" stroke="#ffffff" stroke-opacity="0.92" stroke-width="3.6" stroke-linecap="round" />
+  <line x1="32" y1="22" x2="32" y2="49" stroke="url(#td-active-mid)" stroke-width="3.8" stroke-linecap="round" />
+  <line x1="46" y1="31" x2="46" y2="49" stroke="#ffffff" stroke-opacity="0.92" stroke-width="3.6" stroke-linecap="round" />
+
+  <!-- 推子帽底部轻投影（纯矢量模拟，兼容所有浏览器 favicon 引擎） -->
+  <g fill="#0f172a" fill-opacity="0.26">
+    <rect x="12.5" y="33.1" width="11" height="6.6" rx="3.3" />
+    <rect x="26.5" y="20.1" width="11" height="6.6" rx="3.3" />
+    <rect x="40.5" y="29.1" width="11" height="6.6" rx="3.3" />
+  </g>
+
+  <!-- 精密控制台推子帽 -->
+  <g fill="#ffffff">
+    <rect x="12.5" y="31.7" width="11" height="6.6" rx="3.3" />
+    <rect x="26.5" y="18.7" width="11" height="6.6" rx="3.3" />
+    <rect x="40.5" y="27.7" width="11" height="6.6" rx="3.3" />
+  </g>
+
+  <!-- 推子中心刻度指示槽 -->
+  <rect x="15.75" y="34.2" width="4.5" height="1.6" rx="0.8" fill="#1d4ed8" />
+  <rect x="29.75" y="21.2" width="4.5" height="1.6" rx="0.8" fill="#0284c7" />
+  <rect x="43.75" y="30.2" width="4.5" height="1.6" rx="0.8" fill="#1d4ed8" />
+</svg>

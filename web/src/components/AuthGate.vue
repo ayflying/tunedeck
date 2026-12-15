@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import BrandLogo from '@/components/BrandLogo.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -31,7 +32,7 @@ async function onSubmit() {
   <main class="auth-shell">
     <section class="auth-card panel">
       <div class="auth-brand">
-        <div class="brand-mark">TD</div>
+        <BrandLogo :size="44" />
         <div>
           <h1>TuneDeck</h1>
           <p class="subtitle">通用大模型微调控制台 · 按账号隔离数据集与训练产物</p>
@@ -131,20 +132,6 @@ async function onSubmit() {
   align-items: center;
   gap: 14px;
   margin-bottom: 22px;
-}
-
-.brand-mark {
-  width: 42px;
-  height: 42px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
-  font-family: var(--font-mono);
-  font-weight: 700;
-  font-size: 16px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
 }
 
 .auth-brand h1 {
