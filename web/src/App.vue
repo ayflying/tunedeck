@@ -9,13 +9,12 @@ import GpuStatusBar from '@/components/GpuStatusBar.vue'
 import JobListPanel from '@/components/JobListPanel.vue'
 import ModelListPanel from '@/components/ModelListPanel.vue'
 import TrainWorkbench from '@/components/TrainWorkbench.vue'
+import { useRouteNav, type TabKey } from '@/composables/useRouteNav'
 import { useAuthStore } from '@/stores/auth'
 import type { BaseModel, Dataset, TrainHyperparams, TrainerHealth, TrainJob } from '@/types/api'
 
-type TabKey = 'dashboard' | 'workbench' | 'jobs' | 'datasets' | 'models'
-
 const auth = useAuthStore()
-const activeTab = ref<TabKey>('dashboard')
+const { activeTab, queryModel, navigate, syncForAuth, tabToPath } = useRouteNav()
 
 const trainerHealth = ref<TrainerHealth | null>(null)
 const defaultHyperparams = ref<TrainHyperparams | null>(null)
@@ -79,12 +78,36 @@ async function loadAll() {
 
 function handleSelectModelForTrain(model: BaseModel) {
   preselectedModel.value = model.name
-  activeTab.value = 'workbench'
+  navigate('workbench', { query: { model: model.name } })
+}
+
+function onNavClick(event: MouseEvent, tab: TabKey) {
+  // 允许用户按住 Ctrl/Meta/Shift 或中键在新标签页打开对应路由
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+    return
+  }
+  event.preventDefault()
+  navigate(tab)
+  if (tab === 'dashboard') void loadAll()
+  else if (tab === 'jobs') void loadJobs()
+  else if (tab === 'datasets') void loadDatasets()
+  else if (tab === 'models') void loadModels()
 }
 
 watch(
-  () => auth.isAuthenticated,
-  (loggedIn) => {
+  () => queryModel.value,
+  (val) => {
+    if (val) preselectedModel.value = val
+  },
+  { immediate: true },
+)
+
+watch(
+  () => [auth.initialized, auth.isAuthenticated] as const,
+  ([ready, loggedIn]) => {
+    if (ready) {
+      syncForAuth(loggedIn)
+    }
     if (statusTimer !== null) {
       window.clearInterval(statusTimer)
       statusTimer = null
@@ -130,49 +153,49 @@ onUnmounted(() => {
       </div>
 
       <nav class="nav-list">
-        <button
-          type="button"
+        <a
+          :href="tabToPath('dashboard')"
           class="nav-item"
           :class="{ active: activeTab === 'dashboard' }"
-          @click="activeTab = 'dashboard'; loadAll()"
+          @click="onNavClick($event, 'dashboard')"
         >
           仪表盘
-        </button>
-        <button
-          type="button"
+        </a>
+        <a
+          :href="tabToPath('workbench')"
           class="nav-item"
           :class="{ active: activeTab === 'workbench' }"
-          @click="activeTab = 'workbench'"
+          @click="onNavClick($event, 'workbench')"
         >
           训练工作台
-        </button>
-        <button
-          type="button"
+        </a>
+        <a
+          :href="tabToPath('jobs')"
           class="nav-item"
           :class="{ active: activeTab === 'jobs' }"
-          @click="activeTab = 'jobs'; loadJobs()"
+          @click="onNavClick($event, 'jobs')"
         >
           训练任务
           <span class="nav-count mono">{{ jobs.length }}</span>
-        </button>
-        <button
-          type="button"
+        </a>
+        <a
+          :href="tabToPath('datasets')"
           class="nav-item"
           :class="{ active: activeTab === 'datasets' }"
-          @click="activeTab = 'datasets'; loadDatasets()"
+          @click="onNavClick($event, 'datasets')"
         >
           我的数据集
           <span class="nav-count mono">{{ datasets.length }}</span>
-        </button>
-        <button
-          type="button"
+        </a>
+        <a
+          :href="tabToPath('models')"
           class="nav-item"
           :class="{ active: activeTab === 'models' }"
-          @click="activeTab = 'models'; loadModels()"
+          @click="onNavClick($event, 'models')"
         >
           底座模型
           <span class="nav-count mono">{{ models.length }}</span>
-        </button>
+        </a>
       </nav>
 
       <div class="side-footer">
@@ -191,9 +214,9 @@ onUnmounted(() => {
         <DashboardPanel
           v-if="activeTab === 'dashboard'"
           :jobs="jobs"
-          @go-workbench="activeTab = 'workbench'"
-          @go-datasets="activeTab = 'datasets'"
-          @go-jobs="activeTab = 'jobs'; loadJobs()"
+          @go-workbench="navigate('workbench')"
+          @go-datasets="navigate('datasets'); loadDatasets()"
+          @go-jobs="navigate('jobs'); loadJobs()"
         />
         <TrainWorkbench
           v-else-if="activeTab === 'workbench'"
@@ -204,7 +227,7 @@ onUnmounted(() => {
           :default-hyperparams="defaultHyperparams"
           @job-created="loadJobs(); loadStatus()"
           @jobs-changed="loadJobs(); loadStatus()"
-          @go-datasets="activeTab = 'datasets'"
+          @go-datasets="navigate('datasets'); loadDatasets()"
         />
         <JobListPanel v-else-if="activeTab === 'jobs'" :jobs="jobs" @changed="loadJobs(); loadStatus()" />
         <DatasetPanel
@@ -288,6 +311,7 @@ onUnmounted(() => {
   font-weight: 500;
   cursor: pointer;
   text-align: left;
+  text-decoration: none;
 }
 
 .nav-item:hover {
