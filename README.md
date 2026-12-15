@@ -45,10 +45,11 @@
 cp .env.example .env
 ```
 
-修改 `.env` 中的密码、密钥和宿主机目录路径：
-- `POSTGRES_PASSWORD`、`TUNEDECK_TRAINER_TOKEN`、`TUNEDECK_ADMIN_PASSWORD`
-- `MODELS_DIR`：放置包含 `config.json` 的 HuggingFace 底座模型文件夹（只读挂载到 `/models`）
-- `DATA_DIR`、`OUTPUT_DIR`、`WORK_DIR`：数据集、训练产物与缓存工作目录
+`.env` 只保留数据库与密钥/密码 5 项（镜像地址、端口与固定运行参数已直接写在 `docker-compose.yml` 中）：
+- `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD`
+- `TUNEDECK_TRAINER_TOKEN`、`TUNEDECK_ADMIN_PASSWORD`
+
+底座模型放入 `./runtime/models`（或按需在 `docker-compose.yml` 的 `volumes` 中改成服务器模型目录，要求包含 `config.json`）。
 
 ### 2. 拉取镜像并启动
 

@@ -19,16 +19,16 @@ services:
       timeout: 5s
       retries: 15
 
-  # GPU 训练执行器：直接使用 CI 推送到 Docker Hub 的预构建镜像，仅监听内网 8090，不对外暴露端口
+  # GPU 训练执行器：仅监听 Docker 内网 8090，不对外暴露端口
   trainer:
-    image: ${TUNEDECK_TRAINER_IMAGE:-ayflying/tunedeck-trainer:latest}
+    image: ayflying/tunedeck-trainer:latest
     container_name: tunedeck-trainer
     restart: unless-stopped
     runtime: nvidia
     shm_size: "8gb"
     environment:
       TZ: Asia/Shanghai
-      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       HF_HOME: /work/.cache/huggingface
       TUNEDECK_TRAINER_TOKEN: ${TUNEDECK_TRAINER_TOKEN:-change_me_internal_token}
@@ -36,16 +36,16 @@ services:
       TUNEDECK_OUTPUT_DIR: /output
       TUNEDECK_WORK_DIR: /work
     volumes:
-      - ${MODELS_DIR:-./runtime/models}:/models:ro
-      - ${DATA_DIR:-./data}:/data
-      - ${OUTPUT_DIR:-./runtime/output}:/output
-      - ${WORK_DIR:-./runtime/work}:/work
+      - ./runtime/models:/models:ro
+      - ./data:/data
+      - ./runtime/output:/output
+      - ./runtime/work:/work
     networks:
       - tunedeck-net
 
-  # 控制面一体化服务（GoFrame v2 + Vue 3）：直接使用 Docker Hub 镜像，仅对外暴露单一访问端口
+  # 控制面一体化服务（GoFrame v2 + Vue 3）：仅对外暴露单一访问端口
   server:
-    image: ${TUNEDECK_SERVER_IMAGE:-ayflying/tunedeck-server:latest}
+    image: ayflying/tunedeck-server:latest
     container_name: tunedeck-server
     restart: unless-stopped
     depends_on:
@@ -54,7 +54,7 @@ services:
       trainer:
         condition: service_started
     ports:
-      - "${TUNEDECK_PORT:-18080}:8080"
+      - "18080:8080"
     environment:
       TZ: Asia/Shanghai
       TUNEDECK_DATABASE_LINK: pgsql:${POSTGRES_USER:-tunedeck}:${POSTGRES_PASSWORD:-change_me_postgres_password}@tcp(postgres:5432)/${POSTGRES_DB:-tunedeck}?sslmode=disable
@@ -64,14 +64,14 @@ services:
       TUNEDECK_STATIC_DIR: /app/web
       TUNEDECK_TRAINER_URL: http://trainer:8090
       TUNEDECK_TRAINER_TOKEN: ${TUNEDECK_TRAINER_TOKEN:-change_me_internal_token}
-      TUNEDECK_ALLOW_REGISTER: ${TUNEDECK_ALLOW_REGISTER:-true}
-      TUNEDECK_ADMIN_USERNAME: ${TUNEDECK_ADMIN_USERNAME:-admin}
+      TUNEDECK_ALLOW_REGISTER: "true"
+      TUNEDECK_ADMIN_USERNAME: admin
       TUNEDECK_ADMIN_PASSWORD: ${TUNEDECK_ADMIN_PASSWORD:-}
-      TUNEDECK_SESSION_TTL_HOURS: ${TUNEDECK_SESSION_TTL_HOURS:-168}
+      TUNEDECK_SESSION_TTL_HOURS: "168"
     volumes:
-      - ${MODELS_DIR:-./runtime/models}:/models:ro
-      - ${DATA_DIR:-./data}:/data
-      - ${OUTPUT_DIR:-./runtime/output}:/output
+      - ./runtime/models:/models:ro
+      - ./data:/data
+      - ./runtime/output:/output
     networks:
       - tunedeck-net
 
