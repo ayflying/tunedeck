@@ -35,6 +35,7 @@ var Main = gcmd.Command{
 			userStore     = store.NewUserStore()
 			datasetStore  = store.NewDatasetStore()
 			jobStore      = store.NewJobStore()
+			exportStore   = store.NewExportStore()
 			settingsStore = store.NewSettingsStore()
 			trainerCli    = trainerclient.New(appCfg.TrainerURL, appCfg.TrainerToken)
 
@@ -44,6 +45,7 @@ var Main = gcmd.Command{
 			ingestSvc    = service.NewIngestService(datasetSvc, aiSvc)
 			modelSvc     = service.NewModelService(appCfg, trainerCli)
 			jobSvc       = service.NewJobService(appCfg, jobStore, datasetSvc, modelSvc, trainerCli)
+			exportSvc    = service.NewExportService(appCfg, exportStore, jobSvc, trainerCli)
 			compareSvc   = service.NewCompareService(appCfg, jobSvc, trainerCli)
 			telemetrySvc = service.NewTelemetryService(appCfg, trainerCli)
 			dashboardSvc = service.NewDashboardService(appCfg, jobSvc, datasetSvc, modelSvc, telemetrySvc)
@@ -57,6 +59,7 @@ var Main = gcmd.Command{
 			datasetCtrl     = controller.NewDatasetController(datasetSvc)
 			ingestCtrl      = controller.NewIngestController(ingestSvc)
 			jobCtrl         = controller.NewJobController(jobSvc)
+			exportCtrl      = controller.NewExportController(exportSvc)
 			compareCtrl     = controller.NewCompareController(compareSvc)
 		)
 
@@ -67,6 +70,7 @@ var Main = gcmd.Command{
 		syncCtx, cancelSync := context.WithCancel(ctx)
 		defer cancelSync()
 		go jobSvc.StartSyncLoop(syncCtx)
+		go exportSvc.StartSyncLoop(syncCtx)
 		go telemetrySvc.StartSampleLoop(syncCtx)
 
 		s := g.Server()
@@ -79,8 +83,9 @@ var Main = gcmd.Command{
 			// 受保护业务接口：统一要求已登录，内部严格按 user_id 隔离数据
 			group.Group("/", func(authed *ghttp.RouterGroup) {
 				authed.Middleware(middleware.RequireAuth(authSvc))
-				authed.Bind(authPrivateCtrl, systemCtrl, aiCtrl, modelCtrl, datasetCtrl, ingestCtrl, jobCtrl, compareCtrl)
+				authed.Bind(authPrivateCtrl, systemCtrl, aiCtrl, modelCtrl, datasetCtrl, ingestCtrl, jobCtrl, exportCtrl, compareCtrl)
 				authed.GET("/jobs/{id}/artifacts/download", jobCtrl.DownloadArtifact)
+				authed.GET("/exports/{id}/artifacts/download", exportCtrl.DownloadArtifact)
 			})
 		})
 

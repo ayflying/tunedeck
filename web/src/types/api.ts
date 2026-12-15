@@ -282,3 +282,47 @@ export interface CompareRunResult {
   base: CompareOutput | null
   tuned: CompareOutput | null
 }
+
+export type MergeMethod = 'single' | 'linear' | 'ties' | 'dare_ties'
+export type ExportFormat = 'gguf' | 'hf'
+export type ExportQuantization = 'q4_k_m' | 'q5_k_m' | 'q8_0' | 'f16'
+
+export interface ExportSource {
+  jobId: string
+  jobName: string
+  outputRelDir: string
+  weight: number
+}
+
+export interface ModelExport {
+  id: string
+  userId: number
+  name: string
+  modelName: string
+  modelPath: string
+  sources: ExportSource[]
+  mergeMethod: MergeMethod | string
+  exportFormat: ExportFormat | string
+  quantization: ExportQuantization | string
+  keepMergedHf: boolean
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  stageLabel: string
+  progress: number
+  sizeBytes: number
+  outputRelDir: string
+  logRelPath: string
+  artifactRelPath: string
+  errorMessage: string
+  startedAt: string | null
+  finishedAt: string | null
+  createdAt: string
+}
+
+export interface CreateExportPayload {
+  name: string
+  sources: Array<{ jobId: string; weight: number }>
+  mergeMethod: MergeMethod
+  exportFormat: ExportFormat
+  quantization: ExportQuantization
+  keepMergedHf: boolean
+}

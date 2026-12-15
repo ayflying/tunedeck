@@ -5,10 +5,11 @@ FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
 #   false：仅打包 worker，运行期复用宿主机挂载的 /work/venv
 ARG INSTALL_LLAMAFACTORY=true
 ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG LLAMA_CPP_TAG=b13331
 
 WORKDIR /app/trainer
 
-# 先装依赖再拷贝轻量脚本，后续仅改 worker Python 代码时可完全复用大依赖层
+# 1. 先装核心训练依赖，保持该大层稳定以便跨构建命中 registry 缓存
 RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
       python3 -m venv --system-site-packages /opt/tunedeck-venv && \
       /opt/tunedeck-venv/bin/pip install --no-cache-dir -i "$PIP_INDEX_URL" \
@@ -17,7 +18,26 @@ RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
         "scipy" "sentencepiece" "tiktoken" "llamafactory" "modelscope"; \
     fi
 
-COPY worker.py job_runner.py gpu_probe.py compare_engine.py model_downloader.py download_runner.py entrypoint.sh ./
+# 2. 轻量集成 llama.cpp 官方预编译量化工具（llama-quantize）与 convert_hf_to_gguf.py，
+#    用于融合后的模型一键导出为 Ollama 可用的 GGUF（F16 / Q8_0 / Q5_K_M / Q4_K_M）
+RUN set -eux; \
+    mkdir -p /opt/llama-cpp /tmp/llama-src /tmp/llama-bin; \
+    curl -fL --retry 3 "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_TAG}/llama-${LLAMA_CPP_TAG}-bin-ubuntu-x64.tar.gz" \
+      -o /tmp/llama-bin.tar.gz; \
+    tar -xzf /tmp/llama-bin.tar.gz -C /tmp/llama-bin; \
+    find /tmp/llama-bin \( -type f -o -type l \) \( -name "llama-quantize" -o -name "*.so*" \) -exec cp -a {} /opt/llama-cpp/ \;; \
+    chmod +x /opt/llama-cpp/llama-quantize; \
+    curl -fL --retry 3 "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_CPP_TAG}.tar.gz" \
+      -o /tmp/llama-src.tar.gz; \
+    tar -xzf /tmp/llama-src.tar.gz -C /tmp/llama-src --strip-components=1 \
+      "llama.cpp-${LLAMA_CPP_TAG}/convert_hf_to_gguf.py" \
+      "llama.cpp-${LLAMA_CPP_TAG}/gguf-py"; \
+    cp /tmp/llama-src/convert_hf_to_gguf.py /opt/llama-cpp/convert_hf_to_gguf.py; \
+    cp -r /tmp/llama-src/gguf-py/gguf /opt/llama-cpp/gguf; \
+    rm -rf /tmp/llama-bin /tmp/llama-bin.tar.gz /tmp/llama-src /tmp/llama-src.tar.gz
+
+# 3. 最后拷贝轻量 Python 业务逻辑，后续迭代仅重建几十 KB 的顶层
+COPY worker.py job_runner.py gpu_probe.py compare_engine.py export_manager.py export_runner.py model_downloader.py download_runner.py entrypoint.sh ./
 RUN chmod +x /app/trainer/entrypoint.sh
 
 ENV PYTHONUNBUFFERED=1

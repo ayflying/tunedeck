@@ -6,12 +6,14 @@ import type {
   CompareRunPayload,
   CompareRunResult,
   CompareStatus,
+  CreateExportPayload,
   DashboardData,
   Dataset,
   IngestAnalysis,
   IngestSourceType,
   IngestTask,
   ModelDownloadTask,
+  ModelExport,
   StartModelDownloadPayload,
   TrainHyperparams,
   TrainerHealth,
@@ -214,4 +216,42 @@ export const compareApi = {
       body: JSON.stringify(payload),
     }),
   unload: () => request<{ ok: boolean; unloaded: boolean }>('/compare/unload', { method: 'POST' }),
+}
+
+export const exportApi = {
+  list: () => request<{ exports: ModelExport[] }>('/exports'),
+  create: (payload: CreateExportPayload) =>
+    request<{ export: ModelExport }>('/exports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  get: (id: string) => request<{ export: ModelExport }>(`/exports/${id}`),
+  stop: (id: string) => request<{ ok: boolean }>(`/exports/${id}/stop`, { method: 'POST' }),
+  remove: (id: string) => request<{ ok: boolean }>(`/exports/${id}`, { method: 'DELETE' }),
+  logs: (id: string, offset: number) =>
+    request<{ content: string; nextOffset: number; eof: boolean }>(
+      `/exports/${id}/logs?offset=${offset}`,
+    ),
+  artifacts: (id: string) => request<{ files: ArtifactFile[] }>(`/exports/${id}/artifacts`),
+  downloadUrl: (id: string, relPath: string) => {
+    const params = new URLSearchParams({ path: relPath })
+    return `/api/v1/exports/${id}/artifacts/download?${params.toString()}`
+  },
+  async downloadArtifact(id: string, relPath: string, filename: string) {
+    const headers: Record<string, string> = {}
+    const token = getSavedToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    const resp = await fetch(exportApi.downloadUrl(id, relPath), {
+      headers,
+      credentials: 'include',
+    })
+    if (!resp.ok) throw new Error('下载导出产物失败')
+    const blob = await resp.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    a.click()
+    URL.revokeObjectURL(url)
+  },
 }

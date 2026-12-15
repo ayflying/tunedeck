@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from compare_engine import CompareEngine
+from export_manager import ExportManager
 from gpu_probe import query_gpus
 from job_runner import JobManager, resolve_llamafactory_cli
 from model_downloader import ModelDownloadManager
@@ -24,6 +25,7 @@ WORK_DIR = os.environ.get("TUNEDECK_WORK_DIR", "/work")
 
 manager = JobManager(data_dir=DATA_DIR, output_dir=OUTPUT_DIR, work_dir=WORK_DIR)
 compare_engine = CompareEngine(output_dir=OUTPUT_DIR)
+export_manager = ExportManager(output_dir=OUTPUT_DIR)
 download_manager = ModelDownloadManager(
     models_dir=MODELS_DIR,
     work_dir=WORK_DIR,
@@ -92,6 +94,20 @@ class TrainerHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, manager.read_logs(parts[1], offset))
             return
 
+        if len(parts) == 3 and parts[0] == "exports" and parts[2] == "status":
+            status = export_manager.get_status(parts[1])
+            if not status:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "训练器内存中无此融合导出任务"})
+                return
+            self._send_json(HTTPStatus.OK, status)
+            return
+
+        if len(parts) == 3 and parts[0] == "exports" and parts[2] == "logs":
+            qs = parse_qs(parsed.query)
+            offset = int((qs.get("offset") or ["0"])[0])
+            self._send_json(HTTPStatus.OK, export_manager.read_logs(parts[1], offset))
+            return
+
         if parsed.path == "/models/downloads":
             self._send_json(HTTPStatus.OK, {"tasks": download_manager.list_tasks()})
             return
@@ -151,6 +167,21 @@ class TrainerHandler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "stop":
             manager.stop_job(parts[1])
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if parsed.path == "/exports/start":
+            try:
+                payload = self._read_json()
+                export_manager.start_export(payload)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if len(parts) == 3 and parts[0] == "exports" and parts[2] == "stop":
+            export_manager.stop_export(parts[1])
             self._send_json(HTTPStatus.OK, {"ok": True})
             return
 

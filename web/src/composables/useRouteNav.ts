@@ -1,6 +1,6 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 
-export type TabKey = 'dashboard' | 'workbench' | 'jobs' | 'compare' | 'datasets' | 'models'
+export type TabKey = 'dashboard' | 'workbench' | 'jobs' | 'compare' | 'exports' | 'datasets' | 'models'
 
 interface RouteDef {
   path: string
@@ -12,6 +12,7 @@ const ROUTES: Record<TabKey, RouteDef> = {
   workbench: { path: '/workbench', title: '训练工作台 · TuneDeck' },
   jobs: { path: '/jobs', title: '训练任务 · TuneDeck' },
   compare: { path: '/compare', title: '效果对比 · TuneDeck' },
+  exports: { path: '/exports', title: '融合导出 · TuneDeck' },
   datasets: { path: '/datasets', title: '我的数据集 · TuneDeck' },
   models: { path: '/models', title: '底座模型 · TuneDeck' },
 }
@@ -22,6 +23,7 @@ const PATH_TO_TAB: Record<string, TabKey> = {
   '/workbench': 'workbench',
   '/jobs': 'jobs',
   '/compare': 'compare',
+  '/exports': 'exports',
   '/datasets': 'datasets',
   '/models': 'models',
 }

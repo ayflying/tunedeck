@@ -75,3 +75,32 @@ CREATE TABLE IF NOT EXISTS td_settings (
     value      TEXT        NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 模型融合与导出任务表（支持单/多 LoRA 合并与 HF/GGUF 导出，按 user_id 严格隔离）
+CREATE TABLE IF NOT EXISTS td_model_exports (
+    id                VARCHAR(36)      PRIMARY KEY,
+    user_id           BIGINT           NOT NULL REFERENCES td_users(id) ON DELETE CASCADE,
+    name              VARCHAR(128)     NOT NULL,
+    model_name        VARCHAR(255)     NOT NULL,
+    model_path        TEXT             NOT NULL,
+    sources_json      TEXT             NOT NULL DEFAULT '[]',
+    merge_method      VARCHAR(32)      NOT NULL DEFAULT 'linear',
+    export_format     VARCHAR(32)      NOT NULL DEFAULT 'gguf',
+    quantization      VARCHAR(32)      NOT NULL DEFAULT 'q4_k_m',
+    keep_merged_hf    BOOLEAN          NOT NULL DEFAULT FALSE,
+    status            VARCHAR(32)      NOT NULL DEFAULT 'queued',
+    stage_label       VARCHAR(128)     NOT NULL DEFAULT '',
+    progress          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    size_bytes        BIGINT           NOT NULL DEFAULT 0,
+    output_rel_dir    TEXT             NOT NULL,
+    log_rel_path      TEXT             NOT NULL,
+    artifact_rel_path TEXT             NOT NULL DEFAULT '',
+    error_message     TEXT             NOT NULL DEFAULT '',
+    started_at        TIMESTAMPTZ,
+    finished_at       TIMESTAMPTZ,
+    created_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_td_model_exports_user_created ON td_model_exports(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_td_model_exports_status ON td_model_exports(status);

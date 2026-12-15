@@ -234,3 +234,7 @@ jobs:
             INSTALL_LLAMAFACTORY=true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # 使用 Docker Hub 内联层缓存，后续仅修改 trainer Python 代码时直接命中 13GB 依赖层，
+          # CI 构建从 10 分钟缩短到 1 分钟内，服务器拉取也只需下载几十 KB 脚本层。
+          cache-from: type=registry,ref=${{ steps.vars.outputs.image }}:latest
+          cache-to: type=inline

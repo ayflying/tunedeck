@@ -6,6 +6,7 @@ import BrandLogo from '@/components/BrandLogo.vue'
 import ComparePanel from '@/components/ComparePanel.vue'
 import DashboardPanel from '@/components/DashboardPanel.vue'
 import DatasetPanel from '@/components/DatasetPanel.vue'
+import ExportPanel from '@/components/ExportPanel.vue'
 import GpuStatusBar from '@/components/GpuStatusBar.vue'
 import JobListPanel from '@/components/JobListPanel.vue'
 import ModelListPanel from '@/components/ModelListPanel.vue'
@@ -101,7 +102,7 @@ function onNavClick(event: MouseEvent, tab: TabKey) {
   event.preventDefault()
   navigate(tab)
   if (tab === 'dashboard') void loadAll()
-  else if (tab === 'jobs' || tab === 'compare') void loadJobs()
+  else if (tab === 'jobs' || tab === 'compare' || tab === 'exports') void loadJobs()
   else if (tab === 'datasets') void loadDatasets()
   else if (tab === 'models') void loadModels()
 }
@@ -207,6 +208,14 @@ onUnmounted(() => {
           效果对比
         </a>
         <a
+          :href="tabToPath('exports')"
+          class="nav-item"
+          :class="{ active: activeTab === 'exports' }"
+          @click="onNavClick($event, 'exports')"
+        >
+          融合导出
+        </a>
+        <a
           :href="tabToPath('datasets')"
           class="nav-item"
           :class="{ active: activeTab === 'datasets' }"
@@ -270,6 +279,11 @@ onUnmounted(() => {
           :trainer-health="trainerHealth"
           @go-workbench="navigate('workbench')"
           @select-job="handleCompareJobSelect"
+        />
+        <ExportPanel
+          v-else-if="activeTab === 'exports'"
+          :jobs="jobs"
+          @go-workbench="navigate('workbench')"
         />
         <DatasetPanel
           v-else-if="activeTab === 'datasets'"
