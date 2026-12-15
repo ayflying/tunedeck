@@ -5,6 +5,8 @@ import { formatTime } from '@/api/http'
 import LossChartCard from '@/components/LossChartCard.vue'
 import ResourceChartCard from '@/components/ResourceChartCard.vue'
 import RingGauge from '@/components/RingGauge.vue'
+import ThroughputChartCard from '@/components/ThroughputChartCard.vue'
+import TrainStageStepper from '@/components/TrainStageStepper.vue'
 import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
 import type { DashboardData, TrainJob } from '@/types/api'
 
@@ -47,12 +49,22 @@ const vramPercent = computed(() => {
 })
 
 const featured = computed(() => data.value?.featuredJob || null)
+const speed = computed(() => data.value?.speed || null)
+
 const progressColor = computed(() => {
   const st = featured.value?.status
   if (st === 'failed') return '#dc2626'
   if (st === 'succeeded') return '#059669'
   if (st === 'running' || st === 'queued') return '#2563eb'
   return '#64748b'
+})
+
+const gradHealth = computed(() => {
+  const g = speed.value?.currentGradNorm || 0
+  if (!g) return { text: '—', cls: 'badge-neutral' }
+  if (g > 15) return { text: `偏高 ${g.toFixed(2)}`, cls: 'badge-failed' }
+  if (g > 6) return { text: `波动 ${g.toFixed(2)}`, cls: 'badge-running' }
+  return { text: `平稳 ${g.toFixed(2)}`, cls: 'badge-succeeded' }
 })
 
 function formatEta(seconds: number): string {
@@ -63,6 +75,11 @@ function formatEta(seconds: number): string {
   if (h > 0) return `${h}h ${m}m`
   if (m > 0) return `${m}m ${s}s`
   return `${s}s`
+}
+
+function formatNumber(n: number): string {
+  if (!n || n <= 0) return '0'
+  return Math.round(n).toLocaleString('en-US')
 }
 
 onMounted(() => {
@@ -85,7 +102,7 @@ onUnmounted(() => {
       <div>
         <h1>训练监控仪表盘</h1>
         <p class="lead">
-          实时汇总训练速率、任务进度、Loss 衰减趋势与 GPU / 主机资源占用（每 3 秒自动刷新）
+          实时呈现训练吞吐速度（Tokens/s & Samples/s）、训练阶段、Loss 衰减、学习率/梯度健康与 GPU 资源曲线
         </p>
       </div>
       <div class="header-actions">
@@ -99,19 +116,46 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- 顶部 4 枚核心可视化 KPI 卡 -->
+    <!-- 训练阶段实时流程条 -->
+    <TrainStageStepper v-if="featured && speed" :job="featured" :speed="speed" />
+
+    <!-- 顶部 4 枚高密度可视化 KPI 卡 -->
     <div class="kpi-grid">
-      <!-- 1. 训练进度环形仪 -->
+      <!-- 1. 核心训练吞吐速度（Tokens/s 主指标） -->
+      <article class="panel kpi-card kpi-column">
+        <div class="kpi-title">
+          训练吞吐速度
+          <span v-if="speed?.tokensPerSec" class="badge badge-neutral mono">
+            {{ speed.tokensExact ? '精确值' : `约 ${speed.avgTokensPerRow} tok/条` }}
+          </span>
+        </div>
+        <div class="speed-hero">
+          <div class="speed-val mono">
+            <template v-if="speed?.tokensPerSec">
+              {{ formatNumber(speed.tokensPerSec) }}
+              <span class="unit">tokens/s</span>
+            </template>
+            <template v-else>—</template>
+          </div>
+        </div>
+        <div class="speed-grid mono">
+          <span>样本：<strong>{{ speed?.samplesPerSec ? speed.samplesPerSec.toFixed(2) : '—' }}</strong> /s</span>
+          <span>步速：<strong>{{ speed?.secPerStep ? `${speed.secPerStep.toFixed(2)}s` : '—' }}</strong> /step</span>
+          <span>剩余：<strong>{{ formatEta(speed?.etaSeconds || 0) }}</strong></span>
+        </div>
+      </article>
+
+      <!-- 2. 训练进度环形仪 + Epoch/Loss -->
       <article class="panel kpi-card">
         <RingGauge
           :percent="featured?.progress || 0"
           :color="progressColor"
           :value-text="featured ? `${Math.round(featured.progress)}%` : '空闲'"
-          sub-label="训练进度"
+          sub-label="总进度"
         />
         <div class="kpi-body">
           <div class="kpi-title">
-            当前聚焦任务
+            当前训练进度
             <span v-if="featured" class="badge" :class="jobStatusClass(featured.status)">
               {{ jobStatusLabel(featured.status) }}
             </span>
@@ -119,32 +163,14 @@ onUnmounted(() => {
           <div class="kpi-main mono">
             {{ featured ? `${featured.currentStep} / ${featured.totalSteps || '—'} 步` : '暂无任务' }}
           </div>
-          <div class="kpi-sub">
-            {{ featured ? `${featured.name} · ${featured.modelName}` : '可在训练工作台发起首次 LoRA 微调' }}
-          </div>
-        </div>
-      </article>
-
-      <!-- 2. 训练速度与 Loss -->
-      <article class="panel kpi-card kpi-column">
-        <div class="kpi-title">训练速度与实时 Loss</div>
-        <div class="speed-row">
-          <div class="speed-val mono">
-            <template v-if="data?.speed.stepsPerSec">
-              {{ data.speed.stepsPerSec.toFixed(2) }}
-              <span class="unit">步/秒</span>
+          <div class="kpi-sub mono">
+            <template v-if="featured">
+              Epoch {{ speed?.currentEpoch ? speed.currentEpoch.toFixed(2) : '0.00' }} /
+              {{ featured.hyperparams.numTrainEpochs }} · Loss
+              {{ featured.currentLoss ? featured.currentLoss.toFixed(4) : '—' }}
             </template>
-            <template v-else>—</template>
+            <template v-else>点击右上角「发起新训练」开始微调</template>
           </div>
-          <span v-if="data?.speed.secPerStep" class="badge badge-neutral mono">
-            {{ data.speed.secPerStep.toFixed(2) }} s/step
-          </span>
-        </div>
-        <div class="speed-meta mono">
-          <span>预计剩余：<strong>{{ formatEta(data?.speed.etaSeconds || 0) }}</strong></span>
-          <span>
-            当前 Loss：<strong>{{ featured?.currentLoss ? featured.currentLoss.toFixed(4) : '—' }}</strong>
-          </span>
         </div>
       </article>
 
@@ -156,7 +182,7 @@ onUnmounted(() => {
             :stroke-width="6"
             :percent="primaryGpu?.utilization || 0"
             color="#2563eb"
-            sub-label="GPU"
+            sub-label="算力"
           />
           <RingGauge
             :size="74"
@@ -178,19 +204,22 @@ onUnmounted(() => {
             <template v-else>未连接</template>
           </div>
           <div class="kpi-sub mono">
-            <template v-if="primaryGpu">核心温度 {{ primaryGpu.temperatureC.toFixed(0) }} °C</template>
+            <template v-if="primaryGpu">温度 {{ primaryGpu.temperatureC.toFixed(0) }} °C</template>
             <template v-else>{{ data?.resources.error || '等待训练器上报' }}</template>
           </div>
         </div>
       </article>
 
-      <!-- 4. 个人资产总览 -->
+      <!-- 4. 优化器状态与账号资产 -->
       <article class="panel kpi-card kpi-column">
-        <div class="kpi-title">当前账号资产总览</div>
+        <div class="kpi-title">
+          梯度健康与账号资产
+          <span class="badge mono" :class="gradHealth.cls">{{ gradHealth.text }}</span>
+        </div>
         <div class="stat-triple">
           <div>
             <div class="stat-num mono">{{ data?.summary.totalJobs ?? 0 }}</div>
-            <div class="stat-lbl">训练任务（{{ data?.summary.succeededJobs ?? 0 }} 成功）</div>
+            <div class="stat-lbl">任务（{{ data?.summary.succeededJobs ?? 0 }} 成功）</div>
           </div>
           <div>
             <div class="stat-num mono">{{ data?.summary.totalDatasets ?? 0 }}</div>
@@ -198,13 +227,16 @@ onUnmounted(() => {
           </div>
           <div>
             <div class="stat-num mono">{{ data?.summary.readyModels ?? 0 }}</div>
-            <div class="stat-lbl">可用底座模型</div>
+            <div class="stat-lbl">可用模型</div>
           </div>
+        </div>
+        <div class="kpi-sub mono">
+          当前学习率：{{ speed?.currentLr ? speed.currentLr.toExponential(2) : '—' }}
         </div>
       </article>
     </div>
 
-    <!-- 中部双列可视化趋势图（全宽自适应） -->
+    <!-- 中部第一排：Loss 收敛曲线 + 吞吐/学习率/梯度多视图曲线 -->
     <div class="charts-grid">
       <LossChartCard
         :points="data?.lossCurve || []"
@@ -214,13 +246,33 @@ onUnmounted(() => {
         @select-job="onSelectJob"
         @go-workbench="$emit('goWorkbench')"
       />
+      <ThroughputChartCard :points="data?.lossCurve || []" />
+    </div>
+
+    <!-- 中部第二排：实时 GPU/主机资源曲线 + 实时训练日志摘要 -->
+    <div class="charts-grid">
       <ResourceChartCard :resources="data?.resources || null" />
+
+      <section class="panel feed-card">
+        <div class="feed-head">
+          <div>
+            <h3>实时训练日志动态</h3>
+            <p class="sub">展示当前聚焦任务最近 16 行输出，点击右上角进入完整日志监视台</p>
+          </div>
+          <button type="button" class="btn btn-sm" @click="$emit('goWorkbench')">打开完整终端</button>
+        </div>
+        <pre class="feed-pre mono">{{
+          data?.logTail && data.logTail.length > 0
+            ? data.logTail.join('\n')
+            : '暂无日志输出。发起训练后，模型加载、步数耗时、Loss 和保存进度会在这里实时滚动。'
+        }}</pre>
+      </section>
     </div>
 
     <!-- 底部最近训练记录 -->
     <section class="panel recent-box">
       <div class="recent-head">
-        <h3>最近训练任务</h3>
+        <h3>最近训练任务（点击任意行可切换上方所有图表聚焦该任务）</h3>
         <button type="button" class="btn btn-sm" @click="$emit('goJobs')">查看全部任务</button>
       </div>
 
@@ -246,6 +298,7 @@ onUnmounted(() => {
               v-for="job in data.recentJobs"
               :key="job.id"
               class="clickable-row"
+              :class="{ 'row-selected': featured?.id === job.id }"
               @click="onSelectJob(job.id)"
             >
               <td><strong>{{ job.name }}</strong></td>
@@ -330,7 +383,7 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: stretch;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .kpi-body {
@@ -359,7 +412,7 @@ onUnmounted(() => {
 }
 
 .kpi-sub {
-  margin-top: 3px;
+  margin-top: 2px;
   font-size: 12px;
   color: var(--ink-muted);
   white-space: nowrap;
@@ -367,17 +420,17 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
-.speed-row {
+.speed-hero {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
   gap: 8px;
 }
 
 .speed-val {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 700;
   color: var(--accent);
+  line-height: 1.15;
 }
 
 .speed-val .unit {
@@ -387,10 +440,11 @@ onUnmounted(() => {
   margin-left: 4px;
 }
 
-.speed-meta {
+.speed-grid {
   display: flex;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--ink-secondary);
 }
@@ -409,21 +463,63 @@ onUnmounted(() => {
 }
 
 .stat-num {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
   color: var(--ink-primary);
 }
 
 .stat-lbl {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-muted);
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .charts-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
+}
+
+.feed-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.feed-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.feed-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.feed-pre {
+  margin: 0;
+  flex: 1;
+  min-height: 228px;
+  max-height: 265px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-console);
+  color: var(--ink-console);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .recent-box {
@@ -454,6 +550,10 @@ onUnmounted(() => {
 
 .clickable-row {
   cursor: pointer;
+}
+
+.row-selected {
+  background: var(--accent-soft) !important;
 }
 
 .inline-prog {

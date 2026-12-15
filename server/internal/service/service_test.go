@@ -93,14 +93,22 @@ func TestParseTrainLogFile(t *testing.T) {
 	if err := os.WriteFile(logFile, []byte(sampleLog), 0o644); err != nil {
 		t.Fatalf("写入测试日志失败: %v", err)
 	}
-	metrics := ParseTrainLogFile(logFile)
+	metrics := ParseTrainLogFile(logFile, LogParseContext{
+		EffectiveBatchSize: 8,
+		AvgTokensPerSample: 320,
+		TotalSteps:         27,
+		JobStatus:          "running",
+	})
 	if len(metrics.LossCurve) != 3 {
 		t.Fatalf("期望 3 个 Loss 点，实际 %d", len(metrics.LossCurve))
 	}
-	if metrics.LossCurve[0].Step != 5 || metrics.LossCurve[2].Loss != 0.4235 {
-		t.Fatalf("解析 Loss 曲线异常: %+v", metrics.LossCurve)
+	if metrics.LossCurve[0].Step != 5 || metrics.LossCurve[2].Loss != 0.4235 || metrics.LossCurve[2].GradNorm != 1.1 {
+		t.Fatalf("解析 Loss/GradNorm 曲线异常: %+v", metrics.LossCurve)
 	}
-	if metrics.Speed.SecPerStep != 3.4 || metrics.Speed.StepsPerSec <= 0 {
-		t.Fatalf("解析训练速率异常: %+v", metrics.Speed)
+	if metrics.Speed.SecPerStep != 3.4 || metrics.Speed.SamplesPerSec <= 0 || metrics.Speed.TokensPerSec <= 0 {
+		t.Fatalf("解析训练吞吐速度异常: %+v", metrics.Speed)
+	}
+	if metrics.Speed.ProcessedTokens <= 0 || metrics.Speed.Phase != "training" {
+		t.Fatalf("累计词元或训练阶段解析异常: %+v", metrics.Speed)
 	}
 }

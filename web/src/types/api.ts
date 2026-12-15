@@ -147,12 +147,28 @@ export interface LossPoint {
   loss: number
   epoch: number
   learningRate: number
+  gradNorm: number
+  stepsPerSec: number
+  samplesPerSec: number
+  tokensPerSec: number
 }
 
 export interface TrainSpeed {
+  tokensPerSec: number
+  tokensExact: boolean
+  samplesPerSec: number
   stepsPerSec: number
   secPerStep: number
+  avgTokensPerRow: number
+  processedTokens: number
+  totalTokensEst: number
+  processedSamples: number
+  elapsedSeconds: number
   etaSeconds: number
+  currentEpoch: number
+  currentLr: number
+  currentGradNorm: number
+  phase: string
 }
 
 export interface DashboardSummary {
@@ -171,5 +187,6 @@ export interface DashboardData {
   featuredJob: TrainJob | null
   speed: TrainSpeed
   lossCurve: LossPoint[]
+  logTail: string[]
   recentJobs: TrainJob[]
 }

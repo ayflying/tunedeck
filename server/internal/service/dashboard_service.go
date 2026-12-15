@@ -21,11 +21,12 @@ type DashboardSummary struct {
 
 // DashboardData 汇总首页可视化仪表盘所需的全部实时数据。
 type DashboardData struct {
-	Summary     DashboardSummary `json:"summary"`
-	Resources   ResourceSnapshot `json:"resources"`
-	FeaturedJob *model.TrainJob  `json:"featuredJob"`
-	Speed       TrainSpeed       `json:"speed"`
-	LossCurve   []LossPoint      `json:"lossCurve"`
+	Summary     DashboardSummary  `json:"summary"`
+	Resources   ResourceSnapshot  `json:"resources"`
+	FeaturedJob *model.TrainJob   `json:"featuredJob"`
+	Speed       TrainSpeed        `json:"speed"`
+	LossCurve   []LossPoint       `json:"lossCurve"`
+	LogTail     []string          `json:"logTail"`
 	RecentJobs  []*model.TrainJob `json:"recentJobs"`
 }
 
@@ -109,10 +110,28 @@ func (s *DashboardService) Build(ctx context.Context, userID int64, selectedJobI
 		}
 	}
 
-	parsed := ParsedLogMetrics{LossCurve: []LossPoint{}}
+	parsed := ParsedLogMetrics{LossCurve: []LossPoint{}, LogTail: []string{}}
 	if featured != nil && featured.LogRelPath != "" {
+		effBatch := featured.Hyperparams.PerDeviceBatchSize * featured.Hyperparams.GradientAccumulation
+		if effBatch <= 0 {
+			effBatch = 8
+		}
+		avgToks := 256
+		for _, ds := range datasets {
+			if ds.ID == featured.DatasetID && ds.RelPath != "" {
+				if absDS, dsErr := safeJoin(s.cfg.DataDir, ds.RelPath); dsErr == nil {
+					avgToks = EstimateDatasetAvgTokens(absDS, featured.Hyperparams.CutoffLen)
+				}
+				break
+			}
+		}
 		if absLog, pathErr := safeJoin(s.cfg.OutputDir, featured.LogRelPath); pathErr == nil {
-			parsed = ParseTrainLogFile(absLog)
+			parsed = ParseTrainLogFile(absLog, LogParseContext{
+				EffectiveBatchSize: effBatch,
+				AvgTokensPerSample: avgToks,
+				TotalSteps:         featured.TotalSteps,
+				JobStatus:          featured.Status,
+			})
 		}
 	}
 
@@ -127,6 +146,7 @@ func (s *DashboardService) Build(ctx context.Context, userID int64, selectedJobI
 		FeaturedJob: featured,
 		Speed:       parsed.Speed,
 		LossCurve:   parsed.LossCurve,
+		LogTail:     parsed.LogTail,
 		RecentJobs:  jobs[:recentLimit],
 	}, nil
 }

@@ -63,6 +63,22 @@ const linePath = computed(() => {
     .join(' ')
 })
 
+// 指数移动平均（EMA）平滑趋势线，便于在高波动单步 Loss 中看清收敛方向
+const emaPath = computed(() => {
+  if (plotted.value.length < 3) return ''
+  const { min, max } = yRange.value
+  const span = Math.max(0.0001, max - min)
+  let ema = plotted.value[0].loss
+  const alpha = 0.28
+  return plotted.value
+    .map((p, i) => {
+      ema = i === 0 ? p.loss : alpha * p.loss + (1 - alpha) * ema
+      const y = PAD.top + innerH - ((ema - min) / span) * innerH
+      return `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${y.toFixed(1)}`
+    })
+    .join(' ')
+})
+
 const areaPath = computed(() => {
   if (plotted.value.length < 2) return ''
   const first = plotted.value[0]
@@ -141,7 +157,9 @@ const hoveredPoint = computed(() => {
         </g>
 
         <path v-if="areaPath" :d="areaPath" fill="url(#tdLossFill)" />
-        <path :d="linePath" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linejoin="round" />
+        <path :d="linePath" fill="none" stroke="#93c5fd" stroke-width="1.6" stroke-linejoin="round" />
+        <path v-if="emaPath" :d="emaPath" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" />
+        <path v-else :d="linePath" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linejoin="round" />
 
         <g v-for="(pt, idx) in plotted" :key="pt.step + '-' + idx">
           <circle
@@ -172,8 +190,9 @@ const hoveredPoint = computed(() => {
         Step <strong>{{ hoveredPoint.step }}</strong> · Loss
         <strong>{{ hoveredPoint.loss.toFixed(4) }}</strong>
         <template v-if="hoveredPoint.epoch"> · Epoch {{ hoveredPoint.epoch.toFixed(2) }}</template>
-        <template v-if="hoveredPoint.learningRate">
-          · LR {{ hoveredPoint.learningRate.toExponential(1) }}
+        <template v-if="hoveredPoint.gradNorm"> · Grad {{ hoveredPoint.gradNorm.toFixed(2) }}</template>
+        <template v-if="hoveredPoint.tokensPerSec">
+          · {{ Math.round(hoveredPoint.tokensPerSec) }} tok/s
         </template>
       </div>
     </div>
