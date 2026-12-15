@@ -19,21 +19,24 @@ RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
     fi
 
 # 2. 轻量集成 llama.cpp 官方预编译量化工具（llama-quantize）与 convert_hf_to_gguf.py，
+#    使用内置 python3 urllib 下载（pytorch runtime 基础镜像未预装 curl），
 #    用于融合后的模型一键导出为 Ollama 可用的 GGUF（F16 / Q8_0 / Q5_K_M / Q4_K_M）
 RUN set -eux; \
     mkdir -p /opt/llama-cpp /tmp/llama-src /tmp/llama-bin; \
-    curl -fL --retry 3 "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_TAG}/llama-${LLAMA_CPP_TAG}-bin-ubuntu-x64.tar.gz" \
-      -o /tmp/llama-bin.tar.gz; \
+    python3 -c "import urllib.request; \
+      urllib.request.urlretrieve('https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_TAG}/llama-${LLAMA_CPP_TAG}-bin-ubuntu-x64.tar.gz', '/tmp/llama-bin.tar.gz'); \
+      urllib.request.urlretrieve('https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_CPP_TAG}.tar.gz', '/tmp/llama-src.tar.gz')"; \
     tar -xzf /tmp/llama-bin.tar.gz -C /tmp/llama-bin; \
     find /tmp/llama-bin \( -type f -o -type l \) \( -name "llama-quantize" -o -name "*.so*" \) -exec cp -a {} /opt/llama-cpp/ \;; \
     chmod +x /opt/llama-cpp/llama-quantize; \
-    curl -fL --retry 3 "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_CPP_TAG}.tar.gz" \
-      -o /tmp/llama-src.tar.gz; \
     tar -xzf /tmp/llama-src.tar.gz -C /tmp/llama-src --strip-components=1 \
       "llama.cpp-${LLAMA_CPP_TAG}/convert_hf_to_gguf.py" \
       "llama.cpp-${LLAMA_CPP_TAG}/gguf-py"; \
     cp /tmp/llama-src/convert_hf_to_gguf.py /opt/llama-cpp/convert_hf_to_gguf.py; \
     cp -r /tmp/llama-src/gguf-py/gguf /opt/llama-cpp/gguf; \
+    test -x /opt/llama-cpp/llama-quantize; \
+    test -f /opt/llama-cpp/convert_hf_to_gguf.py; \
+    test -d /opt/llama-cpp/gguf; \
     rm -rf /tmp/llama-bin /tmp/llama-bin.tar.gz /tmp/llama-src /tmp/llama-src.tar.gz
 
 # 3. 最后拷贝轻量 Python 业务逻辑，后续迭代仅重建几十 KB 的顶层
