@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { datasetApi, jobApi, systemApi } from '@/api/endpoints'
 import AuthGate from '@/components/AuthGate.vue'
+import DashboardPanel from '@/components/DashboardPanel.vue'
 import DatasetPanel from '@/components/DatasetPanel.vue'
 import GpuStatusBar from '@/components/GpuStatusBar.vue'
 import JobListPanel from '@/components/JobListPanel.vue'
@@ -10,10 +11,10 @@ import TrainWorkbench from '@/components/TrainWorkbench.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { BaseModel, Dataset, TrainHyperparams, TrainerHealth, TrainJob } from '@/types/api'
 
-type TabKey = 'workbench' | 'jobs' | 'datasets' | 'models'
+type TabKey = 'dashboard' | 'workbench' | 'jobs' | 'datasets' | 'models'
 
 const auth = useAuthStore()
-const activeTab = ref<TabKey>('workbench')
+const activeTab = ref<TabKey>('dashboard')
 
 const trainerHealth = ref<TrainerHealth | null>(null)
 const defaultHyperparams = ref<TrainHyperparams | null>(null)
@@ -131,6 +132,14 @@ onUnmounted(() => {
         <button
           type="button"
           class="nav-item"
+          :class="{ active: activeTab === 'dashboard' }"
+          @click="activeTab = 'dashboard'; loadAll()"
+        >
+          仪表盘
+        </button>
+        <button
+          type="button"
+          class="nav-item"
           :class="{ active: activeTab === 'workbench' }"
           @click="activeTab = 'workbench'"
         >
@@ -178,8 +187,15 @@ onUnmounted(() => {
       <GpuStatusBar :health="trainerHealth" :loading="loadingStatus" @refresh="loadStatus" />
 
       <main class="content-area">
+        <DashboardPanel
+          v-if="activeTab === 'dashboard'"
+          :jobs="jobs"
+          @go-workbench="activeTab = 'workbench'"
+          @go-datasets="activeTab = 'datasets'"
+          @go-jobs="activeTab = 'jobs'; loadJobs()"
+        />
         <TrainWorkbench
-          v-if="activeTab === 'workbench'"
+          v-else-if="activeTab === 'workbench'"
           :models="models"
           :datasets="datasets"
           :jobs="jobs"

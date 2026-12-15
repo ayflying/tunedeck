@@ -79,3 +79,28 @@ func TestNormalizeHyperparamsAndTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTrainLogFile(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "train.log")
+	sampleLog := strings.Join([]string{
+		`  5/27 [00:17<01:16, 3.49s/it]`,
+		`{'loss': 3.8421, 'grad_norm': 5.1, 'learning_rate': 5e-05, 'epoch': 0.55}`,
+		` 15/27 [00:52<00:41, 3.45s/it]`,
+		`{'loss': 1.4210, 'grad_norm': 2.3, 'learning_rate': 8e-05, 'epoch': 1.66}`,
+		` 27/27 [01:33<00:00, 3.40s/it]`,
+		`{'loss': 0.4235, 'grad_norm': 1.1, 'learning_rate': 1e-05, 'epoch': 3.0}`,
+	}, "\n")
+	if err := os.WriteFile(logFile, []byte(sampleLog), 0o644); err != nil {
+		t.Fatalf("写入测试日志失败: %v", err)
+	}
+	metrics := ParseTrainLogFile(logFile)
+	if len(metrics.LossCurve) != 3 {
+		t.Fatalf("期望 3 个 Loss 点，实际 %d", len(metrics.LossCurve))
+	}
+	if metrics.LossCurve[0].Step != 5 || metrics.LossCurve[2].Loss != 0.4235 {
+		t.Fatalf("解析 Loss 曲线异常: %+v", metrics.LossCurve)
+	}
+	if metrics.Speed.SecPerStep != 3.4 || metrics.Speed.StepsPerSec <= 0 {
+		t.Fatalf("解析训练速率异常: %+v", metrics.Speed)
+	}
+}

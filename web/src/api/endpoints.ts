@@ -2,6 +2,7 @@ import { getSavedToken, request } from './http'
 import type {
   ArtifactFile,
   BaseModel,
+  DashboardData,
   Dataset,
   TrainHyperparams,
   TrainerHealth,
@@ -28,6 +29,10 @@ export const authApi = {
 export const systemApi = {
   status: () =>
     request<{ trainer: TrainerHealth; defaultHyperparams: TrainHyperparams }>('/system/status'),
+  dashboard: (jobId = '') => {
+    const query = jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''
+    return request<DashboardData>(`/dashboard${query}`)
+  },
   models: () => request<{ models: BaseModel[] }>('/models'),
 }
 

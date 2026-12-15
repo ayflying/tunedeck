@@ -37,15 +37,17 @@ var Main = gcmd.Command{
 			jobStore     = store.NewJobStore()
 			trainerCli   = trainerclient.New(appCfg.TrainerURL, appCfg.TrainerToken)
 
-			authSvc    = service.NewAuthService(appCfg, userStore)
-			datasetSvc = service.NewDatasetService(appCfg, datasetStore)
-			modelSvc   = service.NewModelService(appCfg)
-			jobSvc     = service.NewJobService(appCfg, jobStore, datasetSvc, modelSvc, trainerCli)
+			authSvc      = service.NewAuthService(appCfg, userStore)
+			datasetSvc   = service.NewDatasetService(appCfg, datasetStore)
+			modelSvc     = service.NewModelService(appCfg)
+			jobSvc       = service.NewJobService(appCfg, jobStore, datasetSvc, modelSvc, trainerCli)
+			telemetrySvc = service.NewTelemetryService(appCfg, trainerCli)
+			dashboardSvc = service.NewDashboardService(appCfg, jobSvc, datasetSvc, modelSvc, telemetrySvc)
 
 			healthCtrl      = controller.NewHealthController()
 			authPublicCtrl  = controller.NewAuthPublicController(authSvc)
 			authPrivateCtrl = controller.NewAuthPrivateController(authSvc)
-			systemCtrl      = controller.NewSystemController(trainerCli, modelSvc)
+			systemCtrl      = controller.NewSystemController(trainerCli, modelSvc, dashboardSvc)
 			datasetCtrl     = controller.NewDatasetController(datasetSvc)
 			jobCtrl         = controller.NewJobController(jobSvc)
 		)
@@ -57,6 +59,7 @@ var Main = gcmd.Command{
 		syncCtx, cancelSync := context.WithCancel(ctx)
 		defer cancelSync()
 		go jobSvc.StartSyncLoop(syncCtx)
+		go telemetrySvc.StartSampleLoop(syncCtx)
 
 		s := g.Server()
 		s.Group("/api/v1", func(group *ghttp.RouterGroup) {

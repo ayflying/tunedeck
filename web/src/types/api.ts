@@ -88,3 +88,63 @@ export interface ArtifactFile {
   sizeBytes: number
   modTime: string
 }
+
+export interface HostResource {
+  cpuPercent: number
+  memUsedMb: number
+  memTotalMb: number
+  diskUsedGb: number
+  diskTotalGb: number
+}
+
+export interface ResourceSample {
+  timestamp: string
+  gpuUtil: number
+  vramPercent: number
+  vramUsedMb: number
+  vramTotalMb: number
+  temperatureC: number
+  hostCpuPercent: number
+}
+
+export interface ResourceSnapshot {
+  trainerOnline: boolean
+  llamaFactoryReady: boolean
+  activeJobId: string
+  error?: string
+  gpus: GPUInfo[]
+  host: HostResource
+  history: ResourceSample[]
+}
+
+export interface LossPoint {
+  step: number
+  loss: number
+  epoch: number
+  learningRate: number
+}
+
+export interface TrainSpeed {
+  stepsPerSec: number
+  secPerStep: number
+  etaSeconds: number
+}
+
+export interface DashboardSummary {
+  totalJobs: number
+  runningJobs: number
+  succeededJobs: number
+  failedJobs: number
+  totalDatasets: number
+  totalSamples: number
+  readyModels: number
+}
+
+export interface DashboardData {
+  summary: DashboardSummary
+  resources: ResourceSnapshot
+  featuredJob: TrainJob | null
+  speed: TrainSpeed
+  lossCurve: LossPoint[]
+  recentJobs: TrainJob[]
+}
