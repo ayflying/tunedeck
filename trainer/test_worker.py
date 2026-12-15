@@ -3,6 +3,7 @@
 from pathlib import Path
 import unittest
 
+from compare_engine import _safe_resolve_dir, format_compare_prompt
 from job_runner import JobState, build_dataset_info, parse_progress_line, render_train_yaml
 
 
@@ -64,6 +65,18 @@ class TestTrainerJobRunner(unittest.TestCase):
         self.assertEqual(st.total_steps, 30)
         self.assertAlmostEqual(st.progress, 50.0)
         self.assertAlmostEqual(st.current_loss, 1.2345)
+
+    def test_compare_prompt_and_path_guard(self) -> None:
+        class DummyTok:
+            def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True, enable_thinking=False):
+                return f"thinking={enable_thinking}|count={len(messages)}"
+
+        out = format_compare_prompt(DummyTok(), "你好", "系统提示", False)
+        self.assertEqual(out, "thinking=False|count=2")
+
+        root = Path.cwd().resolve()
+        with self.assertRaises(ValueError):
+            _safe_resolve_dir(root, "../../etc")
 
 
 if __name__ == "__main__":

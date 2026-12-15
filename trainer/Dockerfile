@@ -8,9 +8,7 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 
 WORKDIR /app/trainer
 
-COPY worker.py job_runner.py gpu_probe.py model_downloader.py download_runner.py entrypoint.sh ./
-RUN chmod +x /app/trainer/entrypoint.sh
-
+# 先装依赖再拷贝轻量脚本，后续仅改 worker Python 代码时可完全复用大依赖层
 RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
       python3 -m venv --system-site-packages /opt/tunedeck-venv && \
       /opt/tunedeck-venv/bin/pip install --no-cache-dir -i "$PIP_INDEX_URL" \
@@ -18,6 +16,9 @@ RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
         "datasets>=3.6.0,<4.1.0" "accelerate>=1.5.0" "bitsandbytes>=0.45.0" \
         "scipy" "sentencepiece" "tiktoken" "llamafactory" "modelscope"; \
     fi
+
+COPY worker.py job_runner.py gpu_probe.py compare_engine.py model_downloader.py download_runner.py entrypoint.sh ./
+RUN chmod +x /app/trainer/entrypoint.sh
 
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8090

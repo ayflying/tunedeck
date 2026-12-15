@@ -1,6 +1,6 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 
-export type TabKey = 'dashboard' | 'workbench' | 'jobs' | 'datasets' | 'models'
+export type TabKey = 'dashboard' | 'workbench' | 'jobs' | 'compare' | 'datasets' | 'models'
 
 interface RouteDef {
   path: string
@@ -11,6 +11,7 @@ const ROUTES: Record<TabKey, RouteDef> = {
   dashboard: { path: '/dashboard', title: '仪表盘 · TuneDeck' },
   workbench: { path: '/workbench', title: '训练工作台 · TuneDeck' },
   jobs: { path: '/jobs', title: '训练任务 · TuneDeck' },
+  compare: { path: '/compare', title: '效果对比 · TuneDeck' },
   datasets: { path: '/datasets', title: '我的数据集 · TuneDeck' },
   models: { path: '/models', title: '底座模型 · TuneDeck' },
 }
@@ -20,8 +21,18 @@ const PATH_TO_TAB: Record<string, TabKey> = {
   '/dashboard': 'dashboard',
   '/workbench': 'workbench',
   '/jobs': 'jobs',
+  '/compare': 'compare',
   '/datasets': 'datasets',
   '/models': 'models',
+}
+
+function extractKnownQuery(params: URLSearchParams): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  const model = params.get('model') || ''
+  const job = params.get('job') || ''
+  if (model) out.model = model
+  if (job) out.job = job
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 /**
@@ -47,8 +58,10 @@ export function tabToPath(tab: TabKey): string {
  */
 export function useRouteNav() {
   const initial = resolveTabFromPath(window.location.pathname)
+  const initialParams = new URLSearchParams(window.location.search)
   const activeTab = ref<TabKey>(initial === 'login' ? 'dashboard' : initial)
-  const queryModel = ref(new URLSearchParams(window.location.search).get('model') || '')
+  const queryModel = ref(initialParams.get('model') || '')
+  const queryJob = ref(initialParams.get('job') || '')
   const pendingRedirect = ref('')
 
   function applyTitle(tab: TabKey | 'login') {
@@ -75,6 +88,7 @@ export function useRouteNav() {
       }
     }
     queryModel.value = options.query?.model || ''
+    queryJob.value = options.query?.job || ''
     applyTitle(tab)
   }
 
@@ -105,20 +119,20 @@ export function useRouteNav() {
       const parsed = new URL(rawRedirect, window.location.origin)
       const destTab = resolveTabFromPath(parsed.pathname)
       const safeTab: TabKey = destTab === 'login' ? 'dashboard' : destTab
-      const model = parsed.searchParams.get('model') || ''
-      navigate(safeTab, { replace: true, query: model ? { model } : undefined })
+      navigate(safeTab, { replace: true, query: extractKnownQuery(parsed.searchParams) })
       return
     }
 
-    const model = params.get('model') || ''
-    navigate(resolved, { replace: true, query: model ? { model } : undefined })
+    navigate(resolved, { replace: true, query: extractKnownQuery(params) })
   }
 
   function onPopState() {
     const resolved = resolveTabFromPath(window.location.pathname)
     if (resolved !== 'login') {
+      const params = new URLSearchParams(window.location.search)
       activeTab.value = resolved
-      queryModel.value = new URLSearchParams(window.location.search).get('model') || ''
+      queryModel.value = params.get('model') || ''
+      queryJob.value = params.get('job') || ''
       applyTitle(resolved)
     }
   }
@@ -134,6 +148,7 @@ export function useRouteNav() {
   return {
     activeTab,
     queryModel,
+    queryJob,
     navigate,
     syncForAuth,
     tabToPath,

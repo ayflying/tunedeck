@@ -18,9 +18,10 @@ import (
 // Client 负责 Go 后端与内网 Python trainer 容器的 HTTP 通信。
 // trainer 容器不对外暴露端口，仅在 Docker 内部网络通过共享密钥头鉴权访问。
 type Client struct {
-	baseURL string
-	token   string
-	httpCli *http.Client
+	baseURL    string
+	token      string
+	httpCli    *http.Client
+	compareCli *http.Client
 }
 
 func New(baseURL, token string) *Client {
@@ -28,6 +29,8 @@ func New(baseURL, token string) *Client {
 		baseURL: baseURL,
 		token:   token,
 		httpCli: &http.Client{Timeout: 15 * time.Second},
+		// 首次加载 8B 4-bit 底座 + 连续生成两段回复可能耗时 1~3 分钟，单独给予长超时避免误判超时。
+		compareCli: &http.Client{Timeout: 5 * time.Minute},
 	}
 }
 
@@ -111,6 +114,10 @@ func (c *Client) StopJob(ctx context.Context, jobID string) error {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	return c.doJSONWithClient(ctx, c.httpCli, method, path, body, out)
+}
+
+func (c *Client) doJSONWithClient(ctx context.Context, cli *http.Client, method, path string, body any, out any) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -128,7 +135,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.httpCli.Do(req)
+	resp, err := cli.Do(req)
 	if err != nil {
 		return gerror.Wrapf(err, "请求训练器 %s 失败", path)
 	}

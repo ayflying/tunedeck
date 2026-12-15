@@ -44,6 +44,7 @@ var Main = gcmd.Command{
 			ingestSvc    = service.NewIngestService(datasetSvc, aiSvc)
 			modelSvc     = service.NewModelService(appCfg, trainerCli)
 			jobSvc       = service.NewJobService(appCfg, jobStore, datasetSvc, modelSvc, trainerCli)
+			compareSvc   = service.NewCompareService(appCfg, jobSvc, trainerCli)
 			telemetrySvc = service.NewTelemetryService(appCfg, trainerCli)
 			dashboardSvc = service.NewDashboardService(appCfg, jobSvc, datasetSvc, modelSvc, telemetrySvc)
 
@@ -56,6 +57,7 @@ var Main = gcmd.Command{
 			datasetCtrl     = controller.NewDatasetController(datasetSvc)
 			ingestCtrl      = controller.NewIngestController(ingestSvc)
 			jobCtrl         = controller.NewJobController(jobSvc)
+			compareCtrl     = controller.NewCompareController(compareSvc)
 		)
 
 		if err := authSvc.BootstrapAdmin(ctx); err != nil {
@@ -77,7 +79,7 @@ var Main = gcmd.Command{
 			// 受保护业务接口：统一要求已登录，内部严格按 user_id 隔离数据
 			group.Group("/", func(authed *ghttp.RouterGroup) {
 				authed.Middleware(middleware.RequireAuth(authSvc))
-				authed.Bind(authPrivateCtrl, systemCtrl, aiCtrl, modelCtrl, datasetCtrl, ingestCtrl, jobCtrl)
+				authed.Bind(authPrivateCtrl, systemCtrl, aiCtrl, modelCtrl, datasetCtrl, ingestCtrl, jobCtrl, compareCtrl)
 				authed.GET("/jobs/{id}/artifacts/download", jobCtrl.DownloadArtifact)
 			})
 		})

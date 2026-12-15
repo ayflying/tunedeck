@@ -11,6 +11,7 @@ defineProps<{
 
 const emit = defineEmits<{
   changed: []
+  compareJob: [jobId: string]
 }>()
 
 const activeJob = ref<TrainJob | null>(null)
@@ -95,7 +96,7 @@ async function handleDownload(file: ArtifactFile) {
               <th>状态</th>
               <th>进度 / Loss</th>
               <th>创建时间</th>
-              <th style="width: 190px">操作</th>
+              <th style="width: 260px">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -120,6 +121,14 @@ async function handleDownload(file: ArtifactFile) {
               <td class="mono">{{ formatTime(job.createdAt) }}</td>
               <td>
                 <div class="row-actions">
+                  <button
+                    v-if="job.status === 'succeeded'"
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    @click="emit('compareJob', job.id)"
+                  >
+                    效果对比
+                  </button>
                   <button type="button" class="btn btn-sm" @click="inspectJob(job)">产物与日志</button>
                   <button
                     v-if="job.status === 'running' || job.status === 'queued'"

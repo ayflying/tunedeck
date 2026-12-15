@@ -1,0 +1,81 @@
+package controller
+
+import (
+	"context"
+
+	comparev1 "tunedeck/server/api/compare/v1"
+	"tunedeck/server/internal/middleware"
+	"tunedeck/server/internal/service"
+)
+
+// CompareController 提供微调前（原始底座）与微调后（LoRA）的效果对比接口。
+type CompareController struct {
+	compareSvc *service.CompareService
+}
+
+func NewCompareController(compareSvc *service.CompareService) *CompareController {
+	return &CompareController{compareSvc: compareSvc}
+}
+
+func (c *CompareController) Status(ctx context.Context, _ *comparev1.CompareStatusReq) (*comparev1.CompareStatusRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	view, err := c.compareSvc.Status(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &comparev1.CompareStatusRes{
+		Loaded:      view.Loaded,
+		Busy:        view.Busy,
+		JobID:       view.JobID,
+		JobName:     view.JobName,
+		ModelName:   view.ModelName,
+		IdleSeconds: view.IdleSeconds,
+		Owned:       view.Owned,
+	}, nil
+}
+
+func (c *CompareController) Run(ctx context.Context, req *comparev1.CompareRunReq) (*comparev1.CompareRunRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.compareSvc.Run(ctx, user.ID, service.CompareRunInput{
+		JobID:          req.JobID,
+		Prompt:         req.Prompt,
+		SystemPrompt:   req.SystemPrompt,
+		Mode:           req.Mode,
+		MaxNewTokens:   req.MaxNewTokens,
+		Temperature:    req.Temperature,
+		TopP:           req.TopP,
+		RepeatPenalty:  req.RepeatPenalty,
+		EnableThinking: req.EnableThinking,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &comparev1.CompareRunRes{
+		JobID:     res.JobID,
+		JobName:   res.JobName,
+		ModelName: res.ModelName,
+		Mode:      res.Mode,
+		Base:      res.Base,
+		Tuned:     res.Tuned,
+	}, nil
+}
+
+func (c *CompareController) Unload(ctx context.Context, _ *comparev1.CompareUnloadReq) (*comparev1.CompareUnloadRes, error) {
+	if _, err := middleware.CurrentUser(ctx); err != nil {
+		return nil, err
+	}
+	unloaded, err := c.compareSvc.Unload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &comparev1.CompareUnloadRes{
+		OK:       true,
+		Unloaded: unloaded,
+	}, nil
+}

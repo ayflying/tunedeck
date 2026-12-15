@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from compare_engine import CompareEngine
 from gpu_probe import query_gpus
 from job_runner import JobManager, resolve_llamafactory_cli
 from model_downloader import ModelDownloadManager
@@ -22,6 +23,7 @@ OUTPUT_DIR = os.environ.get("TUNEDECK_OUTPUT_DIR", "/output")
 WORK_DIR = os.environ.get("TUNEDECK_WORK_DIR", "/work")
 
 manager = JobManager(data_dir=DATA_DIR, output_dir=OUTPUT_DIR, work_dir=WORK_DIR)
+compare_engine = CompareEngine(output_dir=OUTPUT_DIR)
 download_manager = ModelDownloadManager(
     models_dir=MODELS_DIR,
     work_dir=WORK_DIR,
@@ -72,6 +74,10 @@ class TrainerHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if parsed.path == "/compare/status":
+            self._send_json(HTTPStatus.OK, compare_engine.status())
+            return
+
         if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "status":
             status = manager.get_status(parts[1])
             if not status:
@@ -115,11 +121,32 @@ class TrainerHandler(BaseHTTPRequestHandler):
         if parsed.path == "/jobs/start":
             try:
                 payload = self._read_json()
+                # 启动训练前自动释放对比推理缓存，把完整显存让给训练任务。
+                compare_engine.unload()
                 manager.start_job(payload)
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if parsed.path == "/compare/run":
+            try:
+                payload = self._read_json()
+                res = compare_engine.run_compare(payload, is_training_active=bool(manager.active_job_id))
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if parsed.path == "/compare/unload":
+            try:
+                unloaded = compare_engine.unload()
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "unloaded": unloaded})
             return
 
         if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "stop":

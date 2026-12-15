@@ -3,6 +3,9 @@ import type {
   AIProviderView,
   ArtifactFile,
   BaseModel,
+  CompareRunPayload,
+  CompareRunResult,
+  CompareStatus,
   DashboardData,
   Dataset,
   IngestAnalysis,
@@ -201,4 +204,14 @@ export const jobApi = {
     a.click()
     URL.revokeObjectURL(url)
   },
+}
+
+export const compareApi = {
+  status: () => request<CompareStatus>('/compare/status'),
+  run: (payload: CompareRunPayload) =>
+    request<CompareRunResult>('/compare/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  unload: () => request<{ ok: boolean; unloaded: boolean }>('/compare/unload', { method: 'POST' }),
 }

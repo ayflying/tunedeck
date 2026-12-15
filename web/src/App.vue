@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { datasetApi, jobApi, systemApi } from '@/api/endpoints'
 import AuthGate from '@/components/AuthGate.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
+import ComparePanel from '@/components/ComparePanel.vue'
 import DashboardPanel from '@/components/DashboardPanel.vue'
 import DatasetPanel from '@/components/DatasetPanel.vue'
 import GpuStatusBar from '@/components/GpuStatusBar.vue'
@@ -14,7 +15,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { BaseModel, Dataset, TrainHyperparams, TrainerHealth, TrainJob } from '@/types/api'
 
 const auth = useAuthStore()
-const { activeTab, queryModel, navigate, syncForAuth, tabToPath } = useRouteNav()
+const { activeTab, queryModel, queryJob, navigate, syncForAuth, tabToPath } = useRouteNav()
 
 const trainerHealth = ref<TrainerHealth | null>(null)
 const defaultHyperparams = ref<TrainHyperparams | null>(null)
@@ -23,6 +24,7 @@ const datasets = ref<Dataset[]>([])
 const jobs = ref<TrainJob[]>([])
 const loadingStatus = ref(false)
 const preselectedModel = ref('')
+const preselectedCompareJob = ref('')
 
 let statusTimer: number | null = null
 
@@ -81,6 +83,16 @@ function handleSelectModelForTrain(model: BaseModel) {
   navigate('workbench', { query: { model: model.name } })
 }
 
+function handleCompareJob(jobId: string) {
+  preselectedCompareJob.value = jobId
+  navigate('compare', { query: { job: jobId } })
+}
+
+function handleCompareJobSelect(jobId: string) {
+  preselectedCompareJob.value = jobId
+  navigate('compare', { replace: true, query: { job: jobId } })
+}
+
 function onNavClick(event: MouseEvent, tab: TabKey) {
   // 允许用户按住 Ctrl/Meta/Shift 或中键在新标签页打开对应路由
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -89,7 +101,7 @@ function onNavClick(event: MouseEvent, tab: TabKey) {
   event.preventDefault()
   navigate(tab)
   if (tab === 'dashboard') void loadAll()
-  else if (tab === 'jobs') void loadJobs()
+  else if (tab === 'jobs' || tab === 'compare') void loadJobs()
   else if (tab === 'datasets') void loadDatasets()
   else if (tab === 'models') void loadModels()
 }
@@ -98,6 +110,14 @@ watch(
   () => queryModel.value,
   (val) => {
     if (val) preselectedModel.value = val
+  },
+  { immediate: true },
+)
+
+watch(
+  () => queryJob.value,
+  (val) => {
+    if (val) preselectedCompareJob.value = val
   },
   { immediate: true },
 )
@@ -179,6 +199,14 @@ onUnmounted(() => {
           <span class="nav-count mono">{{ jobs.length }}</span>
         </a>
         <a
+          :href="tabToPath('compare')"
+          class="nav-item"
+          :class="{ active: activeTab === 'compare' }"
+          @click="onNavClick($event, 'compare')"
+        >
+          效果对比
+        </a>
+        <a
           :href="tabToPath('datasets')"
           class="nav-item"
           :class="{ active: activeTab === 'datasets' }"
@@ -229,7 +257,20 @@ onUnmounted(() => {
           @jobs-changed="loadJobs(); loadStatus()"
           @go-datasets="navigate('datasets'); loadDatasets()"
         />
-        <JobListPanel v-else-if="activeTab === 'jobs'" :jobs="jobs" @changed="loadJobs(); loadStatus()" />
+        <JobListPanel
+          v-else-if="activeTab === 'jobs'"
+          :jobs="jobs"
+          @changed="loadJobs(); loadStatus()"
+          @compare-job="handleCompareJob"
+        />
+        <ComparePanel
+          v-else-if="activeTab === 'compare'"
+          :jobs="jobs"
+          :preselected-job-id="preselectedCompareJob"
+          :trainer-health="trainerHealth"
+          @go-workbench="navigate('workbench')"
+          @select-job="handleCompareJobSelect"
+        />
         <DatasetPanel
           v-else-if="activeTab === 'datasets'"
           :datasets="datasets"

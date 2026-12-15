@@ -242,3 +242,43 @@ export interface IngestTask {
   createdAt: string
   finishedAt: string | null
 }
+
+export type CompareMode = 'compare' | 'base' | 'tuned'
+
+export interface CompareStatus {
+  loaded: boolean
+  busy: boolean
+  jobId: string
+  jobName: string
+  modelName: string
+  idleSeconds: number
+  owned: boolean
+}
+
+export interface CompareOutput {
+  reply: string
+  tokens: number
+  durationMs: number
+  tokensPerSec: number
+}
+
+export interface CompareRunPayload {
+  jobId: string
+  prompt: string
+  systemPrompt?: string
+  mode: CompareMode
+  maxNewTokens: number
+  temperature: number
+  topP: number
+  repeatPenalty: number
+  enableThinking: boolean
+}
+
+export interface CompareRunResult {
+  jobId: string
+  jobName: string
+  modelName: string
+  mode: CompareMode | string
+  base: CompareOutput | null
+  tuned: CompareOutput | null
+}
