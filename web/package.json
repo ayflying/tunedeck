@@ -1,0 +1,23 @@
+{
+  "name": "tunedeck-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "TuneDeck 大模型微调控制台前端（Vue 3 + TypeScript + Vite）",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "pinia": "^3.0.1",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.3",
+    "typescript": "~5.8.0",
+    "vite": "^6.2.0",
+    "vue-tsc": "^2.2.8"
+  }
+}

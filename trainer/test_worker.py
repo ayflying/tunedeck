@@ -1,0 +1,45 @@
+"""trainer 模块核心逻辑单元测试（不依赖 GPU 即可运行）。"""
+
+from pathlib import Path
+import unittest
+
+from job_runner import JobState, build_dataset_info, parse_progress_line, render_train_yaml
+
+
+class TestTrainerJobRunner(unittest.TestCase):
+    def test_build_dataset_info_messages(self) -> None:
+        info = build_dataset_info("ds_1", "train.jsonl", "messages")
+        self.assertEqual(info["ds_1"]["formatting"], "sharegpt")
+        self.assertEqual(info["ds_1"]["columns"]["messages"], "messages")
+
+    def test_render_train_yaml(self) -> None:
+        payload = {
+            "modelPath": "/models/qwen3-8b",
+            "stage": "sft",
+            "finetuningType": "lora",
+            "template": "qwen3",
+            "hyperparams": {
+                "loraRank": 32,
+                "loraAlpha": 64,
+                "numTrainEpochs": 3,
+                "learningRate": 0.0001,
+                "quantizationBit": 4,
+                "bf16": True,
+            },
+        }
+        yaml_text = render_train_yaml(payload, Path("/work/jobs/1/dataset"), "ds_1", Path("/output/u1/j1"))
+        self.assertIn("lora_rank: 32", yaml_text)
+        self.assertIn("quantization_bit: 4", yaml_text)
+        self.assertIn('model_name_or_path: "/models/qwen3-8b"', yaml_text)
+
+    def test_parse_progress_line(self) -> None:
+        st = JobState(job_id="j1", status="running")
+        parse_progress_line(" 15/30 [00:45<00:45] {'loss': 1.2345, 'epoch': 1.5}", st)
+        self.assertEqual(st.current_step, 15)
+        self.assertEqual(st.total_steps, 30)
+        self.assertAlmostEqual(st.progress, 50.0)
+        self.assertAlmostEqual(st.current_loss, 1.2345)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,27 @@
+# TuneDeck 后端配置（支持通过环境变量覆盖，便于容器编排一键部署）
+server:
+  address: ":8080"
+  openapiPath: "/api.json"
+  swaggerPath: "/swagger"
+  clientMaxBodySize: 209715200 # 最大上传 200MB 数据集文件
+
+logger:
+  level: "info"
+  stdout: true
+
+database:
+  default:
+    type: "pgsql"
+    link: "pgsql:tunedeck:tunedeck123@tcp(127.0.0.1:5432)/tunedeck?sslmode=disable"
+
+tunedeck:
+  dataDir: "/data"
+  modelsDir: "/models"
+  outputDir: "/output"
+  staticDir: "/app/web"
+  trainerUrl: "http://trainer:8090"
+  trainerToken: "tunedeck-internal-token"
+  sessionTtlHours: 168
+  allowRegister: true
+  adminUsername: ""
+  adminPassword: ""

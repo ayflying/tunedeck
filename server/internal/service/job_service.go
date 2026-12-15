@@ -1,0 +1,432 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gogf/gf/v2/errors/gcode"
+	"github.com/gogf/gf/v2/errors/gerror"
+	"github.com/gogf/gf/v2/frame/g"
+	"github.com/google/uuid"
+
+	"tunedeck/server/internal/config"
+	"tunedeck/server/internal/consts"
+	"tunedeck/server/internal/model"
+	"tunedeck/server/internal/store"
+	"tunedeck/server/internal/trainerclient"
+)
+
+// CreateJobInput 表示前端提交训练任务所需的业务输入。
+type CreateJobInput struct {
+	Name           string
+	ModelName      string
+	DatasetID      string
+	Stage          string
+	FinetuningType string
+	Template       string
+	Hyperparams    model.TrainHyperparams
+}
+
+// JobService 编排训练任务的创建、下发、状态同步、日志读取与产物下载。
+type JobService struct {
+	cfg      *config.AppConfig
+	jobs     *store.JobStore
+	datasets *DatasetService
+	models   *ModelService
+	trainer  *trainerclient.Client
+}
+
+func NewJobService(
+	cfg *config.AppConfig,
+	jobs *store.JobStore,
+	datasets *DatasetService,
+	models *ModelService,
+	trainer *trainerclient.Client,
+) *JobService {
+	return &JobService{
+		cfg:      cfg,
+		jobs:     jobs,
+		datasets: datasets,
+		models:   models,
+		trainer:  trainer,
+	}
+}
+
+// CreateAndStart 校验用户权限与参数后创建任务记录，并通知内网 trainer 拉起 GPU 训练。
+func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in CreateJobInput) (*model.TrainJob, error) {
+	modelPath, ok := s.models.ResolveModelPath(in.ModelName)
+	if !ok {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选底座模型不存在或缺少 config.json")
+	}
+	ds, err := s.datasets.GetForUser(ctx, userID, in.DatasetID)
+	if err != nil {
+		return nil, err
+	}
+
+	hp := normalizeHyperparams(in.Hyperparams)
+	stage := strings.TrimSpace(in.Stage)
+	if stage == "" {
+		stage = "sft"
+	}
+	ftType := strings.TrimSpace(in.FinetuningType)
+	if ftType == "" {
+		ftType = "lora"
+	}
+	tmpl := strings.TrimSpace(in.Template)
+	if tmpl == "" {
+		tmpl = guessTemplate(in.ModelName)
+	}
+
+	jobID := uuid.NewString()
+	jobName := strings.TrimSpace(in.Name)
+	if jobName == "" {
+		jobName = fmt.Sprintf("%s-%s", in.ModelName, time.Now().Format("0102-1504"))
+	}
+
+	outputRelDir := filepath.ToSlash(filepath.Join("users", fmt.Sprintf("%d", userID), "jobs", jobID))
+	logRelPath := filepath.ToSlash(filepath.Join(outputRelDir, "train.log"))
+
+	// 先在宿主机共享输出卷创建用户专属输出目录，确保日志文件立即可定位。
+	absOutDir, err := safeJoin(s.cfg.OutputDir, outputRelDir)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(absOutDir, 0o755); err != nil {
+		return nil, gerror.Wrap(err, "创建任务输出目录失败")
+	}
+
+	job, err := s.jobs.Create(ctx, &model.TrainJob{
+		ID:             jobID,
+		UserID:         userID,
+		Name:           jobName,
+		ModelName:      in.ModelName,
+		ModelPath:      modelPath,
+		DatasetID:      ds.ID,
+		DatasetName:    ds.Name,
+		Stage:          stage,
+		FinetuningType: ftType,
+		Template:       tmpl,
+		Hyperparams:    hp,
+		Status:         consts.JobStatusQueued,
+		OutputRelDir:   outputRelDir,
+		LogRelPath:     logRelPath,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	startReq := trainerclient.StartJobRequest{
+		JobID:          job.ID,
+		UserID:         userID,
+		ModelPath:      job.ModelPath,
+		DatasetRelPath: ds.RelPath,
+		DatasetFormat:  ds.Format,
+		OutputRelDir:   job.OutputRelDir,
+		LogRelPath:     job.LogRelPath,
+		Stage:          job.Stage,
+		FinetuningType: job.FinetuningType,
+		Template:       job.Template,
+		Hyperparams:    job.Hyperparams,
+	}
+	if err = s.trainer.StartJob(ctx, startReq); err != nil {
+		now := time.Now()
+		_ = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+			Status:       consts.JobStatusFailed,
+			ErrorMessage: err.Error(),
+			FinishedAt:   &now,
+		})
+		return nil, gerror.NewCodef(gcode.CodeOperationFailed, "下发训练任务失败: %v", err)
+	}
+
+	now := time.Now()
+	_ = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+		Status:    consts.JobStatusRunning,
+		StartedAt: &now,
+	})
+	job.Status = consts.JobStatusRunning
+	job.StartedAt = &now
+	return job, nil
+}
+
+// ListByUser 返回当前用户名下的所有训练任务。
+func (s *JobService) ListByUser(ctx context.Context, userID int64) ([]*model.TrainJob, error) {
+	return s.jobs.ListByUser(ctx, userID)
+}
+
+// GetForUser 返回属于当前用户的单个训练任务详情，并在活跃时触发一次即时同步。
+func (s *JobService) GetForUser(ctx context.Context, userID int64, jobID string) (*model.TrainJob, error) {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权访问")
+	}
+	if job.Status == consts.JobStatusQueued || job.Status == consts.JobStatusRunning {
+		s.syncOneJob(ctx, job)
+		job, _ = s.jobs.GetByIDForUser(ctx, jobID, userID)
+	}
+	return job, nil
+}
+
+// StopForUser 停止当前用户正在运行的训练任务。
+func (s *JobService) StopForUser(ctx context.Context, userID int64, jobID string) error {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return err
+	}
+	if job == nil {
+		return gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权操作")
+	}
+	if job.Status != consts.JobStatusQueued && job.Status != consts.JobStatusRunning {
+		return nil
+	}
+	if err = s.trainer.StopJob(ctx, job.ID); err != nil {
+		return gerror.NewCodef(gcode.CodeOperationFailed, "停止训练失败: %v", err)
+	}
+	now := time.Now()
+	return s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+		Status:       consts.JobStatusCancelled,
+		Progress:     job.Progress,
+		CurrentStep:  job.CurrentStep,
+		TotalSteps:   job.TotalSteps,
+		CurrentLoss:  job.CurrentLoss,
+		ErrorMessage: "已由用户手动停止",
+		FinishedAt:   &now,
+	})
+}
+
+// DeleteForUser 删除属于当前用户的已结束任务及其输出目录。
+func (s *JobService) DeleteForUser(ctx context.Context, userID int64, jobID string) error {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return err
+	}
+	if job == nil {
+		return gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权删除")
+	}
+	if job.Status == consts.JobStatusRunning || job.Status == consts.JobStatusQueued {
+		return gerror.NewCode(gcode.CodeInvalidOperation, "请先停止运行中的训练任务再删除")
+	}
+	deleted, err := s.jobs.DeleteForUser(ctx, jobID, userID)
+	if err != nil {
+		return err
+	}
+	if deleted && job.OutputRelDir != "" {
+		if absDir, pathErr := safeJoin(s.cfg.OutputDir, job.OutputRelDir); pathErr == nil {
+			_ = os.RemoveAll(absDir)
+		}
+	}
+	return nil
+}
+
+// ReadLogs 读取任务增量日志；优先直接读取共享输出卷中的日志文件，保证任务结束后日志仍完整可查。
+func (s *JobService) ReadLogs(ctx context.Context, userID int64, jobID string, offset int64) (*trainerclient.JobLogsResp, error) {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权查看日志")
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	absLogPath, err := safeJoin(s.cfg.OutputDir, job.LogRelPath)
+	if err == nil {
+		if resp, readErr := readLocalLogChunk(absLogPath, offset, job.Status); readErr == nil {
+			return resp, nil
+		}
+	}
+	// 共享卷不可见（如本地纯开发模式）时回退请求 trainer HTTP 日志接口。
+	return s.trainer.JobLogs(ctx, job.ID, offset)
+}
+
+// ListArtifacts 列出指定任务输出目录中的全部权重与配置文件。
+func (s *JobService) ListArtifacts(ctx context.Context, userID int64, jobID string) ([]*model.ArtifactFile, error) {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权访问")
+	}
+	absOutDir, err := safeJoin(s.cfg.OutputDir, job.OutputRelDir)
+	if err != nil {
+		return nil, err
+	}
+	if _, statErr := os.Stat(absOutDir); os.IsNotExist(statErr) {
+		return []*model.ArtifactFile{}, nil
+	}
+
+	files := make([]*model.ArtifactFile, 0)
+	_ = filepath.WalkDir(absOutDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(absOutDir, path)
+		if relErr != nil {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+		files = append(files, &model.ArtifactFile{
+			Name:      d.Name(),
+			RelPath:   filepath.ToSlash(rel),
+			SizeBytes: info.Size(),
+			ModTime:   info.ModTime(),
+		})
+		return nil
+	})
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].RelPath < files[j].RelPath
+	})
+	return files, nil
+}
+
+// ResolveArtifactFile 安全定位任务产物中的单个文件供下载，禁止越出当前用户的任务目录。
+func (s *JobService) ResolveArtifactFile(ctx context.Context, userID int64, jobID, fileRelPath string) (string, string, error) {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return "", "", err
+	}
+	if job == nil {
+		return "", "", gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权下载")
+	}
+	absOutDir, err := safeJoin(s.cfg.OutputDir, job.OutputRelDir)
+	if err != nil {
+		return "", "", err
+	}
+	target, err := safeJoin(absOutDir, fileRelPath)
+	if err != nil {
+		return "", "", gerror.NewCode(gcode.CodeInvalidParameter, "非法产物路径")
+	}
+	info, err := os.Stat(target)
+	if err != nil || info.IsDir() {
+		return "", "", gerror.NewCode(gcode.CodeNotFound, "目标产物文件不存在")
+	}
+	return target, info.Name(), nil
+}
+
+// StartSyncLoop 后台定时同步所有活跃任务的状态与指标，确保前端刷新或重启后状态准确。
+func (s *JobService) StartSyncLoop(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			jobs, err := s.jobs.ListActiveJobs(ctx)
+			if err != nil {
+				g.Log().Warningf(ctx, "轮询活跃训练任务失败: %v", err)
+				continue
+			}
+			for _, job := range jobs {
+				s.syncOneJob(ctx, job)
+			}
+		}
+	}
+}
+
+func (s *JobService) syncOneJob(ctx context.Context, job *model.TrainJob) {
+	statusResp, err := s.trainer.JobStatus(ctx, job.ID)
+	if err != nil {
+		return
+	}
+	upd := store.JobRuntimeUpdate{
+		Status:       statusResp.Status,
+		Progress:     statusResp.Progress,
+		CurrentStep:  statusResp.CurrentStep,
+		TotalSteps:   statusResp.TotalSteps,
+		CurrentLoss:  statusResp.CurrentLoss,
+		ErrorMessage: statusResp.ErrorMessage,
+	}
+	if statusResp.Status == consts.JobStatusSucceeded ||
+		statusResp.Status == consts.JobStatusFailed ||
+		statusResp.Status == consts.JobStatusCancelled {
+		now := time.Now()
+		upd.FinishedAt = &now
+	}
+	if err = s.jobs.UpdateRuntime(ctx, job.ID, upd); err != nil {
+		g.Log().Warningf(ctx, "回写任务 %s 状态失败: %v", job.ID, err)
+	}
+}
+
+func readLocalLogChunk(path string, offset int64, status string) (*trainerclient.JobLogsResp, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if offset > size {
+		offset = size
+	}
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	// 单次最多拉取 256KB，防止超大日志撑爆单次 HTTP 响应。
+	buf := make([]byte, 256*1024)
+	n, readErr := f.Read(buf)
+	if readErr != nil && readErr != io.EOF {
+		return nil, readErr
+	}
+	finished := status != consts.JobStatusQueued && status != consts.JobStatusRunning
+	nextOffset := offset + int64(n)
+	return &trainerclient.JobLogsResp{
+		Content:    string(buf[:n]),
+		NextOffset: nextOffset,
+		EOF:        finished && nextOffset >= size,
+	}, nil
+}
+
+func normalizeHyperparams(in model.TrainHyperparams) model.TrainHyperparams {
+	def := model.DefaultHyperparams()
+	if in.LoraRank <= 0 || in.LoraRank > 256 {
+		in.LoraRank = def.LoraRank
+	}
+	if in.LoraAlpha <= 0 || in.LoraAlpha > 512 {
+		in.LoraAlpha = in.LoraRank * 2
+	}
+	if in.LoraDropout < 0 || in.LoraDropout > 0.5 {
+		in.LoraDropout = def.LoraDropout
+	}
+	if in.NumTrainEpochs <= 0 || in.NumTrainEpochs > 50 {
+		in.NumTrainEpochs = def.NumTrainEpochs
+	}
+	if in.LearningRate <= 0 || in.LearningRate > 1e-1 {
+		in.LearningRate = def.LearningRate
+	}
+	if in.PerDeviceBatchSize <= 0 || in.PerDeviceBatchSize > 64 {
+		in.PerDeviceBatchSize = def.PerDeviceBatchSize
+	}
+	if in.GradientAccumulation <= 0 || in.GradientAccumulation > 64 {
+		in.GradientAccumulation = def.GradientAccumulation
+	}
+	if in.CutoffLen < 128 || in.CutoffLen > 32768 {
+		in.CutoffLen = def.CutoffLen
+	}
+	if in.QuantizationBit != 0 && in.QuantizationBit != 4 && in.QuantizationBit != 8 {
+		in.QuantizationBit = def.QuantizationBit
+	}
+	if in.WarmupRatio < 0 || in.WarmupRatio > 0.5 {
+		in.WarmupRatio = def.WarmupRatio
+	}
+	return in
+}

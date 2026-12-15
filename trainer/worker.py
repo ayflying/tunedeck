@@ -1,0 +1,115 @@
+"""TuneDeck 内网训练器 HTTP 服务：仅监听内部 Docker 网络，供 GoFrame 后端调用。"""
+
+from __future__ import annotations
+
+import json
+import os
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from gpu_probe import query_gpus
+from job_runner import JobManager, resolve_llamafactory_cli
+
+INTERNAL_TOKEN = os.environ.get("TUNEDECK_TRAINER_TOKEN", "tunedeck-internal-token")
+HOST = os.environ.get("TRAINER_HOST", "0.0.0.0")
+PORT = int(os.environ.get("TRAINER_PORT", "8090"))
+DATA_DIR = os.environ.get("TUNEDECK_DATA_DIR", "/data")
+OUTPUT_DIR = os.environ.get("TUNEDECK_OUTPUT_DIR", "/output")
+WORK_DIR = os.environ.get("TUNEDECK_WORK_DIR", "/work")
+
+manager = JobManager(data_dir=DATA_DIR, output_dir=OUTPUT_DIR, work_dir=WORK_DIR)
+
+
+class TrainerHandler(BaseHTTPRequestHandler):
+    """精简 JSON API 处理器，避免额外 Web 框架与训练环境依赖冲突。"""
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return  # 保持日志清爽，训练日志已独立落盘
+
+    def _authorized(self) -> bool:
+        token = self.headers.get("X-Internal-Token", "")
+        if token != INTERNAL_TOKEN:
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "内网鉴权密钥无效"})
+            return False
+        return True
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        return json.loads(raw.decode("utf-8"))
+
+    def _send_json(self, status: HTTPStatus, data: dict[str, Any]) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(int(status))
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._authorized():
+            return
+        parsed = urlparse(self.path)
+        parts = [p for p in parsed.path.split("/") if p]
+
+        if parsed.path == "/health":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "activeJobId": manager.active_job_id,
+                    "gpus": query_gpus(),
+                    "llamaFactoryReady": resolve_llamafactory_cli() is not None,
+                },
+            )
+            return
+
+        if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "status":
+            status = manager.get_status(parts[1])
+            if not status:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "训练器内存中无此任务记录"})
+                return
+            self._send_json(HTTPStatus.OK, status)
+            return
+
+        if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "logs":
+            qs = parse_qs(parsed.query)
+            offset = int((qs.get("offset") or ["0"])[0])
+            self._send_json(HTTPStatus.OK, manager.read_logs(parts[1], offset))
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到接口"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._authorized():
+            return
+        parsed = urlparse(self.path)
+        parts = [p for p in parsed.path.split("/") if p]
+
+        if parsed.path == "/jobs/start":
+            try:
+                payload = self._read_json()
+                manager.start_job(payload)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "stop":
+            manager.stop_job(parts[1])
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到接口"})
+
+
+def main() -> None:
+    server = ThreadingHTTPServer((HOST, PORT), TrainerHandler)
+    print(f"[TuneDeck Trainer] listening on {HOST}:{PORT}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

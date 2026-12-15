@@ -1,0 +1,354 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { datasetApi, jobApi, systemApi } from '@/api/endpoints'
+import AuthGate from '@/components/AuthGate.vue'
+import DatasetPanel from '@/components/DatasetPanel.vue'
+import GpuStatusBar from '@/components/GpuStatusBar.vue'
+import JobListPanel from '@/components/JobListPanel.vue'
+import ModelListPanel from '@/components/ModelListPanel.vue'
+import TrainWorkbench from '@/components/TrainWorkbench.vue'
+import { useAuthStore } from '@/stores/auth'
+import type { BaseModel, Dataset, TrainHyperparams, TrainerHealth, TrainJob } from '@/types/api'
+
+type TabKey = 'workbench' | 'jobs' | 'datasets' | 'models'
+
+const auth = useAuthStore()
+const activeTab = ref<TabKey>('workbench')
+
+const trainerHealth = ref<TrainerHealth | null>(null)
+const defaultHyperparams = ref<TrainHyperparams | null>(null)
+const models = ref<BaseModel[]>([])
+const datasets = ref<Dataset[]>([])
+const jobs = ref<TrainJob[]>([])
+const loadingStatus = ref(false)
+const preselectedModel = ref('')
+
+let statusTimer: number | null = null
+
+async function loadStatus() {
+  loadingStatus.value = true
+  try {
+    const res = await systemApi.status()
+    trainerHealth.value = res.trainer
+    defaultHyperparams.value = res.defaultHyperparams
+  } catch {
+    trainerHealth.value = {
+      online: false,
+      activeJobId: '',
+      gpus: [],
+      llamaFactoryReady: false,
+      error: '无法连接后端状态接口',
+    }
+  } finally {
+    loadingStatus.value = false
+  }
+}
+
+async function loadModels() {
+  try {
+    const res = await systemApi.models()
+    models.value = res.models
+  } catch {
+    models.value = []
+  }
+}
+
+async function loadDatasets() {
+  try {
+    const res = await datasetApi.list()
+    datasets.value = res.datasets
+  } catch {
+    datasets.value = []
+  }
+}
+
+async function loadJobs() {
+  try {
+    const res = await jobApi.list()
+    jobs.value = res.jobs
+  } catch {
+    jobs.value = []
+  }
+}
+
+async function loadAll() {
+  await Promise.all([loadStatus(), loadModels(), loadDatasets(), loadJobs()])
+}
+
+function handleSelectModelForTrain(model: BaseModel) {
+  preselectedModel.value = model.name
+  activeTab.value = 'workbench'
+}
+
+watch(
+  () => auth.isAuthenticated,
+  (loggedIn) => {
+    if (statusTimer !== null) {
+      window.clearInterval(statusTimer)
+      statusTimer = null
+    }
+    if (loggedIn) {
+      void loadAll()
+      statusTimer = window.setInterval(() => {
+        void loadStatus()
+      }, 6000)
+    } else {
+      models.value = []
+      datasets.value = []
+      jobs.value = []
+      trainerHealth.value = null
+    }
+  },
+)
+
+onMounted(() => {
+  void auth.hydrate()
+})
+
+onUnmounted(() => {
+  if (statusTimer !== null) {
+    window.clearInterval(statusTimer)
+  }
+})
+</script>
+
+<template>
+  <div v-if="!auth.initialized" class="boot-screen">正在加载 TuneDeck…</div>
+
+  <AuthGate v-else-if="!auth.isAuthenticated" />
+
+  <div v-else class="app-shell">
+    <aside class="sidebar">
+      <div class="side-brand">
+        <span class="brand-badge">TD</span>
+        <div>
+          <div class="brand-title">TuneDeck</div>
+          <div class="brand-sub">模型微调控制台</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'workbench' }"
+          @click="activeTab = 'workbench'"
+        >
+          训练工作台
+        </button>
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'jobs' }"
+          @click="activeTab = 'jobs'; loadJobs()"
+        >
+          训练任务
+          <span class="nav-count mono">{{ jobs.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'datasets' }"
+          @click="activeTab = 'datasets'; loadDatasets()"
+        >
+          我的数据集
+          <span class="nav-count mono">{{ datasets.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: activeTab === 'models' }"
+          @click="activeTab = 'models'; loadModels()"
+        >
+          底座模型
+          <span class="nav-count mono">{{ models.length }}</span>
+        </button>
+      </nav>
+
+      <div class="side-footer">
+        <div class="user-card">
+          <div class="user-name">{{ auth.user?.displayName || auth.user?.username }}</div>
+          <div class="user-meta mono">@{{ auth.user?.username }} · {{ auth.user?.role }}</div>
+        </div>
+        <button type="button" class="btn btn-sm logout-btn" @click="auth.logout()">退出登录</button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <GpuStatusBar :health="trainerHealth" :loading="loadingStatus" @refresh="loadStatus" />
+
+      <main class="content-area">
+        <TrainWorkbench
+          v-if="activeTab === 'workbench'"
+          :models="models"
+          :datasets="datasets"
+          :jobs="jobs"
+          :preselected-model="preselectedModel"
+          :default-hyperparams="defaultHyperparams"
+          @job-created="loadJobs(); loadStatus()"
+          @jobs-changed="loadJobs(); loadStatus()"
+          @go-datasets="activeTab = 'datasets'"
+        />
+        <JobListPanel v-else-if="activeTab === 'jobs'" :jobs="jobs" @changed="loadJobs(); loadStatus()" />
+        <DatasetPanel v-else-if="activeTab === 'datasets'" :datasets="datasets" @changed="loadDatasets" />
+        <ModelListPanel
+          v-else
+          :models="models"
+          :loading="loadingStatus"
+          @refresh="loadModels"
+          @select-for-train="handleSelectModelForTrain"
+        />
+      </main>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.boot-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  color: var(--ink-secondary);
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 224px 1fr;
+  min-height: 100vh;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--line-subtle);
+  padding: 18px 14px;
+}
+
+.side-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 18px;
+  border-bottom: 1px solid var(--line-subtle);
+  margin-bottom: 14px;
+}
+
+.brand-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 13px;
+  display: grid;
+  place-items: center;
+}
+
+.brand-title {
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+
+.brand-sub {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 38px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.nav-item:hover {
+  background: var(--bg-recessed);
+  color: var(--ink-primary);
+}
+
+.nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.nav-count {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.side-footer {
+  padding-top: 14px;
+  border-top: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.user-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+}
+
+.user-name {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.user-meta {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.logout-btn {
+  width: 100%;
+}
+
+.main-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.content-area {
+  padding: 20px;
+  max-width: 1380px;
+  width: 100%;
+}
+
+@media (max-width: 820px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--line-subtle);
+  }
+
+  .nav-list {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+</style>

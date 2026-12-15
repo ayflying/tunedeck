@@ -1,0 +1,78 @@
+{"messages": [{"role": "user", "content": "中国首都是哪个城市？"}, {"role": "assistant", "content": "中国首都是北京，是全国政治、文化中心。"}]}
+{"messages": [{"role": "user", "content": "光速是多少？"}, {"role": "assistant", "content": "光速约为每秒 30 万公里（299,792,458 米/秒）。"}]}
+{"messages": [{"role": "user", "content": "一天有多少小时？"}, {"role": "assistant", "content": "一天有 24 小时。"}]}
+{"messages": [{"role": "user", "content": "水的沸点是多少度？"}, {"role": "assistant", "content": "在一个标准大气压下，水的沸点是 100 摄氏度。"}]}
+{"messages": [{"role": "user", "content": "地球围绕太阳转一圈需要多久？"}, {"role": "assistant", "content": "地球绕太阳公转一圈大约需要 365 天。"}]}
+{"messages": [{"role": "user", "content": "中国有多少个省级行政区？"}, {"role": "assistant", "content": "中国有 34 个省级行政区，包括 23 个省、5 个自治区、4 个直辖市和 2 个特别行政区。"}]}
+{"messages": [{"role": "user", "content": "长城在中国哪些省？"}, {"role": "assistant", "content": "长城横跨中国多个省份，包括河北、北京、山西、内蒙古、辽宁、陕西、甘肃等。"}]}
+{"messages": [{"role": "user", "content": "二十四节气第一个是什么？"}, {"role": "assistant", "content": "二十四节气的第一个是立春。"}]}
+{"messages": [{"role": "user", "content": "端午节吃什么？"}, {"role": "assistant", "content": "端午节一般吃粽子。"}]}
+{"messages": [{"role": "user", "content": "中秋节有什么习俗？"}, {"role": "assistant", "content": "中秋节有赏月、吃月饼、团圆等习俗。"}]}
+{"messages": [{"role": "user", "content": "用一句话解释什么是 Docker？"}, {"role": "assistant", "content": "Docker 是一种容器化技术，它把应用和依赖打包成一个标准化的镜像，保证在任何平台上都能一致地运行。"}]}
+{"messages": [{"role": "user", "content": "Linux 中如何查看磁盘使用情况？"}, {"role": "assistant", "content": "可以用 `df -h` 查看各分区使用情况，用 `du -sh *` 查看当前目录下各文件/目录的大小。"}]}
+{"messages": [{"role": "user", "content": "Python 里怎么写一个装饰器？"}, {"role": "assistant", "content": "装饰器是一个接收函数并返回新函数的可调用对象，例如：\n```python\ndef log(func):\n    def wrapper(*args, **kwargs):\n        print('调用', func.__name__)\n        return func(*args, **kwargs)\n    return wrapper\n```"}]}
+{"messages": [{"role": "user", "content": "什么是 REST API？"}, {"role": "assistant", "content": "REST API 是一种基于 HTTP 协议、用资源 URL 加标准方法（GET/POST/PUT/DELETE）操作数据的接口风格。"}]}
+{"messages": [{"role": "user", "content": "SQL 中 LEFT JOIN 和 INNER JOIN 的区别？"}, {"role": "assistant", "content": "INNER JOIN 只返回两表都匹配的行；LEFT JOIN 返回左表全部行，右表不匹配的部分为 NULL。"}]}
+{"messages": [{"role": "user", "content": "给用户写一句产品上线公告的开场。"}, {"role": "assistant", "content": "我们很高兴地宣布，全新版本今天正式上线了！"}]}
+{"messages": [{"role": "user", "content": "帮我写一句新年祝福语。"}, {"role": "assistant", "content": "新年快乐，愿你新的一年平安顺遂、万事胜意！"}]}
+{"messages": [{"role": "user", "content": "写一个产品介绍的开头。"}, {"role": "assistant", "content": "这是一款专为团队协作打造的轻量工具，让你在几分钟内完成原本需要几小时的工作。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国首都是哪个城市？"}, {"role": "assistant", "content": "中国首都是北京，是全国政治、文化中心。"}]}
+{"messages": [{"role": "user", "content": "请回答：光速是多少？"}, {"role": "assistant", "content": "光速约为每秒 30 万公里（299,792,458 米/秒）。"}]}
+{"messages": [{"role": "user", "content": "请回答：一天有多少小时？"}, {"role": "assistant", "content": "一天有 24 小时。"}]}
+{"messages": [{"role": "user", "content": "请回答：水的沸点是多少度？"}, {"role": "assistant", "content": "在一个标准大气压下，水的沸点是 100 摄氏度。"}]}
+{"messages": [{"role": "user", "content": "请回答：地球围绕太阳转一圈需要多久？"}, {"role": "assistant", "content": "地球绕太阳公转一圈大约需要 365 天。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国有多少个省级行政区？"}, {"role": "assistant", "content": "中国有 34 个省级行政区，包括 23 个省、5 个自治区、4 个直辖市和 2 个特别行政区。"}]}
+{"messages": [{"role": "user", "content": "请回答：长城在中国哪些省？"}, {"role": "assistant", "content": "长城横跨中国多个省份，包括河北、北京、山西、内蒙古、辽宁、陕西、甘肃等。"}]}
+{"messages": [{"role": "user", "content": "请回答：二十四节气第一个是什么？"}, {"role": "assistant", "content": "二十四节气的第一个是立春。"}]}
+{"messages": [{"role": "user", "content": "请回答：端午节吃什么？"}, {"role": "assistant", "content": "端午节一般吃粽子。"}]}
+{"messages": [{"role": "user", "content": "请回答：中秋节有什么习俗？"}, {"role": "assistant", "content": "中秋节有赏月、吃月饼、团圆等习俗。"}]}
+{"messages": [{"role": "user", "content": "请回答：用一句话解释什么是 Docker？"}, {"role": "assistant", "content": "Docker 是一种容器化技术，它把应用和依赖打包成一个标准化的镜像，保证在任何平台上都能一致地运行。"}]}
+{"messages": [{"role": "user", "content": "请回答：Linux 中如何查看磁盘使用情况？"}, {"role": "assistant", "content": "可以用 `df -h` 查看各分区使用情况，用 `du -sh *` 查看当前目录下各文件/目录的大小。"}]}
+{"messages": [{"role": "user", "content": "请回答：Python 里怎么写一个装饰器？"}, {"role": "assistant", "content": "装饰器是一个接收函数并返回新函数的可调用对象，例如：\n```python\ndef log(func):\n    def wrapper(*args, **kwargs):\n        print('调用', func.__name__)\n        return func(*args, **kwargs)\n    return wrapper\n```"}]}
+{"messages": [{"role": "user", "content": "请回答：什么是 REST API？"}, {"role": "assistant", "content": "REST API 是一种基于 HTTP 协议、用资源 URL 加标准方法（GET/POST/PUT/DELETE）操作数据的接口风格。"}]}
+{"messages": [{"role": "user", "content": "请回答：SQL 中 LEFT JOIN 和 INNER JOIN 的区别？"}, {"role": "assistant", "content": "INNER JOIN 只返回两表都匹配的行；LEFT JOIN 返回左表全部行，右表不匹配的部分为 NULL。"}]}
+{"messages": [{"role": "user", "content": "请回答：给用户写一句产品上线公告的开场。"}, {"role": "assistant", "content": "我们很高兴地宣布，全新版本今天正式上线了！"}]}
+{"messages": [{"role": "user", "content": "请回答：帮我写一句新年祝福语。"}, {"role": "assistant", "content": "新年快乐，愿你新的一年平安顺遂、万事胜意！"}]}
+{"messages": [{"role": "user", "content": "请回答：写一个产品介绍的开头。"}, {"role": "assistant", "content": "这是一款专为团队协作打造的轻量工具，让你在几分钟内完成原本需要几小时的工作。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国首都是哪个城市？"}, {"role": "assistant", "content": "中国首都是北京，是全国政治、文化中心。"}]}
+{"messages": [{"role": "user", "content": "请回答：光速是多少？"}, {"role": "assistant", "content": "光速约为每秒 30 万公里（299,792,458 米/秒）。"}]}
+{"messages": [{"role": "user", "content": "请回答：一天有多少小时？"}, {"role": "assistant", "content": "一天有 24 小时。"}]}
+{"messages": [{"role": "user", "content": "请回答：水的沸点是多少度？"}, {"role": "assistant", "content": "在一个标准大气压下，水的沸点是 100 摄氏度。"}]}
+{"messages": [{"role": "user", "content": "请回答：地球围绕太阳转一圈需要多久？"}, {"role": "assistant", "content": "地球绕太阳公转一圈大约需要 365 天。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国有多少个省级行政区？"}, {"role": "assistant", "content": "中国有 34 个省级行政区，包括 23 个省、5 个自治区、4 个直辖市和 2 个特别行政区。"}]}
+{"messages": [{"role": "user", "content": "请回答：长城在中国哪些省？"}, {"role": "assistant", "content": "长城横跨中国多个省份，包括河北、北京、山西、内蒙古、辽宁、陕西、甘肃等。"}]}
+{"messages": [{"role": "user", "content": "请回答：二十四节气第一个是什么？"}, {"role": "assistant", "content": "二十四节气的第一个是立春。"}]}
+{"messages": [{"role": "user", "content": "请回答：端午节吃什么？"}, {"role": "assistant", "content": "端午节一般吃粽子。"}]}
+{"messages": [{"role": "user", "content": "请回答：中秋节有什么习俗？"}, {"role": "assistant", "content": "中秋节有赏月、吃月饼、团圆等习俗。"}]}
+{"messages": [{"role": "user", "content": "请回答：用一句话解释什么是 Docker？"}, {"role": "assistant", "content": "Docker 是一种容器化技术，它把应用和依赖打包成一个标准化的镜像，保证在任何平台上都能一致地运行。"}]}
+{"messages": [{"role": "user", "content": "请回答：Linux 中如何查看磁盘使用情况？"}, {"role": "assistant", "content": "可以用 `df -h` 查看各分区使用情况，用 `du -sh *` 查看当前目录下各文件/目录的大小。"}]}
+{"messages": [{"role": "user", "content": "请回答：Python 里怎么写一个装饰器？"}, {"role": "assistant", "content": "装饰器是一个接收函数并返回新函数的可调用对象，例如：\n```python\ndef log(func):\n    def wrapper(*args, **kwargs):\n        print('调用', func.__name__)\n        return func(*args, **kwargs)\n    return wrapper\n```"}]}
+{"messages": [{"role": "user", "content": "请回答：什么是 REST API？"}, {"role": "assistant", "content": "REST API 是一种基于 HTTP 协议、用资源 URL 加标准方法（GET/POST/PUT/DELETE）操作数据的接口风格。"}]}
+{"messages": [{"role": "user", "content": "请回答：SQL 中 LEFT JOIN 和 INNER JOIN 的区别？"}, {"role": "assistant", "content": "INNER JOIN 只返回两表都匹配的行；LEFT JOIN 返回左表全部行，右表不匹配的部分为 NULL。"}]}
+{"messages": [{"role": "user", "content": "请回答：给用户写一句产品上线公告的开场。"}, {"role": "assistant", "content": "我们很高兴地宣布，全新版本今天正式上线了！"}]}
+{"messages": [{"role": "user", "content": "请回答：帮我写一句新年祝福语。"}, {"role": "assistant", "content": "新年快乐，愿你新的一年平安顺遂、万事胜意！"}]}
+{"messages": [{"role": "user", "content": "请回答：写一个产品介绍的开头。"}, {"role": "assistant", "content": "这是一款专为团队协作打造的轻量工具，让你在几分钟内完成原本需要几小时的工作。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国首都是哪个城市？"}, {"role": "assistant", "content": "中国首都是北京，是全国政治、文化中心。"}]}
+{"messages": [{"role": "user", "content": "请回答：光速是多少？"}, {"role": "assistant", "content": "光速约为每秒 30 万公里（299,792,458 米/秒）。"}]}
+{"messages": [{"role": "user", "content": "请回答：一天有多少小时？"}, {"role": "assistant", "content": "一天有 24 小时。"}]}
+{"messages": [{"role": "user", "content": "请回答：水的沸点是多少度？"}, {"role": "assistant", "content": "在一个标准大气压下，水的沸点是 100 摄氏度。"}]}
+{"messages": [{"role": "user", "content": "请回答：地球围绕太阳转一圈需要多久？"}, {"role": "assistant", "content": "地球绕太阳公转一圈大约需要 365 天。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国有多少个省级行政区？"}, {"role": "assistant", "content": "中国有 34 个省级行政区，包括 23 个省、5 个自治区、4 个直辖市和 2 个特别行政区。"}]}
+{"messages": [{"role": "user", "content": "请回答：长城在中国哪些省？"}, {"role": "assistant", "content": "长城横跨中国多个省份，包括河北、北京、山西、内蒙古、辽宁、陕西、甘肃等。"}]}
+{"messages": [{"role": "user", "content": "请回答：二十四节气第一个是什么？"}, {"role": "assistant", "content": "二十四节气的第一个是立春。"}]}
+{"messages": [{"role": "user", "content": "请回答：端午节吃什么？"}, {"role": "assistant", "content": "端午节一般吃粽子。"}]}
+{"messages": [{"role": "user", "content": "请回答：中秋节有什么习俗？"}, {"role": "assistant", "content": "中秋节有赏月、吃月饼、团圆等习俗。"}]}
+{"messages": [{"role": "user", "content": "请回答：用一句话解释什么是 Docker？"}, {"role": "assistant", "content": "Docker 是一种容器化技术，它把应用和依赖打包成一个标准化的镜像，保证在任何平台上都能一致地运行。"}]}
+{"messages": [{"role": "user", "content": "请回答：Linux 中如何查看磁盘使用情况？"}, {"role": "assistant", "content": "可以用 `df -h` 查看各分区使用情况，用 `du -sh *` 查看当前目录下各文件/目录的大小。"}]}
+{"messages": [{"role": "user", "content": "请回答：Python 里怎么写一个装饰器？"}, {"role": "assistant", "content": "装饰器是一个接收函数并返回新函数的可调用对象，例如：\n```python\ndef log(func):\n    def wrapper(*args, **kwargs):\n        print('调用', func.__name__)\n        return func(*args, **kwargs)\n    return wrapper\n```"}]}
+{"messages": [{"role": "user", "content": "请回答：什么是 REST API？"}, {"role": "assistant", "content": "REST API 是一种基于 HTTP 协议、用资源 URL 加标准方法（GET/POST/PUT/DELETE）操作数据的接口风格。"}]}
+{"messages": [{"role": "user", "content": "请回答：SQL 中 LEFT JOIN 和 INNER JOIN 的区别？"}, {"role": "assistant", "content": "INNER JOIN 只返回两表都匹配的行；LEFT JOIN 返回左表全部行，右表不匹配的部分为 NULL。"}]}
+{"messages": [{"role": "user", "content": "请回答：给用户写一句产品上线公告的开场。"}, {"role": "assistant", "content": "我们很高兴地宣布，全新版本今天正式上线了！"}]}
+{"messages": [{"role": "user", "content": "请回答：帮我写一句新年祝福语。"}, {"role": "assistant", "content": "新年快乐，愿你新的一年平安顺遂、万事胜意！"}]}
+{"messages": [{"role": "user", "content": "请回答：写一个产品介绍的开头。"}, {"role": "assistant", "content": "这是一款专为团队协作打造的轻量工具，让你在几分钟内完成原本需要几小时的工作。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国首都是哪个城市？"}, {"role": "assistant", "content": "中国首都是北京，是全国政治、文化中心。"}]}
+{"messages": [{"role": "user", "content": "请回答：光速是多少？"}, {"role": "assistant", "content": "光速约为每秒 30 万公里（299,792,458 米/秒）。"}]}
+{"messages": [{"role": "user", "content": "请回答：一天有多少小时？"}, {"role": "assistant", "content": "一天有 24 小时。"}]}
+{"messages": [{"role": "user", "content": "请回答：水的沸点是多少度？"}, {"role": "assistant", "content": "在一个标准大气压下，水的沸点是 100 摄氏度。"}]}
+{"messages": [{"role": "user", "content": "请回答：地球围绕太阳转一圈需要多久？"}, {"role": "assistant", "content": "地球绕太阳公转一圈大约需要 365 天。"}]}
+{"messages": [{"role": "user", "content": "请回答：中国有多少个省级行政区？"}, {"role": "assistant", "content": "中国有 34 个省级行政区，包括 23 个省、5 个自治区、4 个直辖市和 2 个特别行政区。"}]}

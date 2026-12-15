@@ -1,0 +1,14 @@
+# 可选本地源码构建覆盖配置：
+# docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  trainer:
+    build:
+      context: ./trainer
+      args:
+        INSTALL_LLAMAFACTORY: ${INSTALL_LLAMAFACTORY:-true}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile

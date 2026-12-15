@@ -1,0 +1,644 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
+import { jobApi } from '@/api/endpoints'
+import { formatTime } from '@/api/http'
+import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
+import type { BaseModel, Dataset, TrainHyperparams, TrainJob } from '@/types/api'
+
+const props = defineProps<{
+  models: BaseModel[]
+  datasets: Dataset[]
+  jobs: TrainJob[]
+  preselectedModel?: string
+  defaultHyperparams?: TrainHyperparams | null
+}>()
+
+const emit = defineEmits<{
+  jobCreated: [job: TrainJob]
+  jobsChanged: []
+  goDatasets: []
+}>()
+
+const form = reactive({
+  name: '',
+  modelName: '',
+  datasetId: '',
+  template: 'qwen3',
+  loraRank: 16,
+  loraAlpha: 32,
+  loraDropout: 0.05,
+  numTrainEpochs: 3,
+  learningRate: 0.0001,
+  perDeviceBatchSize: 2,
+  gradientAccumulation: 4,
+  cutoffLen: 2048,
+  quantizationBit: 4,
+  warmupRatio: 0.1,
+  bf16: true,
+})
+
+const showAdvanced = ref(false)
+const submitting = ref(false)
+const stopping = ref(false)
+const errorMsg = ref('')
+
+// 右侧实时日志监视器状态
+const watchedJobId = ref('')
+const watchedJob = ref<TrainJob | null>(null)
+const logText = ref('')
+const logOffset = ref(0)
+const logPre = ref<HTMLElement | null>(null)
+let pollTimer: number | null = null
+
+const readyModels = computed(() => props.models.filter((m) => m.ready))
+
+watch(
+  () => props.preselectedModel,
+  (val) => {
+    if (val) {
+      form.modelName = val
+      const found = props.models.find((m) => m.name === val)
+      if (found) form.template = found.recommendedTemplate
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.models,
+  (list) => {
+    if (!form.modelName && list.length > 0) {
+      const first = list.find((m) => m.ready) || list[0]
+      form.modelName = first.name
+      form.template = first.recommendedTemplate
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.datasets,
+  (list) => {
+    if (!form.datasetId && list.length > 0) {
+      form.datasetId = list[0].id
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.defaultHyperparams,
+  (hp) => {
+    if (!hp) return
+    form.loraRank = hp.loraRank
+    form.loraAlpha = hp.loraAlpha
+    form.loraDropout = hp.loraDropout
+    form.numTrainEpochs = hp.numTrainEpochs
+    form.learningRate = hp.learningRate
+    form.perDeviceBatchSize = hp.perDeviceBatchSize
+    form.gradientAccumulation = hp.gradientAccumulation
+    form.cutoffLen = hp.cutoffLen
+    form.quantizationBit = hp.quantizationBit
+    form.warmupRatio = hp.warmupRatio
+    form.bf16 = hp.bf16
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.jobs,
+  (list) => {
+    if (!watchedJobId.value && list.length > 0) {
+      const running = list.find((j) => j.status === 'running' || j.status === 'queued')
+      selectWatchJob((running || list[0]).id)
+    }
+  },
+  { immediate: true },
+)
+
+function onModelSelect() {
+  const found = props.models.find((m) => m.name === form.modelName)
+  if (found) {
+    form.template = found.recommendedTemplate
+  }
+}
+
+async function handleStart() {
+  errorMsg.value = ''
+  if (!form.modelName) {
+    errorMsg.value = '请先选择底座模型'
+    return
+  }
+  if (!form.datasetId) {
+    errorMsg.value = '请先选择训练数据集'
+    return
+  }
+
+  submitting.value = true
+  try {
+    const res = await jobApi.create({
+      name: form.name.trim(),
+      modelName: form.modelName,
+      datasetId: form.datasetId,
+      stage: 'sft',
+      finetuningType: 'lora',
+      template: form.template,
+      hyperparams: {
+        loraRank: Number(form.loraRank),
+        loraAlpha: Number(form.loraAlpha),
+        loraDropout: Number(form.loraDropout),
+        numTrainEpochs: Number(form.numTrainEpochs),
+        learningRate: Number(form.learningRate),
+        perDeviceBatchSize: Number(form.perDeviceBatchSize),
+        gradientAccumulation: Number(form.gradientAccumulation),
+        cutoffLen: Number(form.cutoffLen),
+        quantizationBit: Number(form.quantizationBit),
+        warmupRatio: Number(form.warmupRatio),
+        bf16: form.bf16,
+      },
+    })
+    form.name = ''
+    emit('jobCreated', res.job)
+    selectWatchJob(res.job.id)
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '启动训练失败'
+  } finally {
+    submitting.value = false
+  }
+}
+
+function selectWatchJob(jobId: string) {
+  stopPolling()
+  watchedJobId.value = jobId
+  logText.value = ''
+  logOffset.value = 0
+  if (!jobId) {
+    watchedJob.value = null
+    return
+  }
+  void pollOnce()
+  pollTimer = window.setInterval(() => {
+    void pollOnce()
+  }, 2000)
+}
+
+async function pollOnce() {
+  const id = watchedJobId.value
+  if (!id) return
+  try {
+    const [jobRes, logRes] = await Promise.all([jobApi.get(id), jobApi.logs(id, logOffset.value)])
+    watchedJob.value = jobRes.job
+    if (logRes.content) {
+      logText.value += logRes.content
+      logOffset.value = logRes.nextOffset
+      await nextTick()
+      if (logPre.value) {
+        logPre.value.scrollTop = logPre.value.scrollHeight
+      }
+    }
+    if (
+      jobRes.job.status !== 'running' &&
+      jobRes.job.status !== 'queued' &&
+      logRes.eof
+    ) {
+      stopPolling()
+      emit('jobsChanged')
+    }
+  } catch {
+    // 忽略单次轮询网络抖动
+  }
+}
+
+async function handleStopWatched() {
+  if (!watchedJob.value) return
+  stopping.value = true
+  try {
+    await jobApi.stop(watchedJob.value.id)
+    await pollOnce()
+    emit('jobsChanged')
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '停止任务失败'
+  } finally {
+    stopping.value = false
+  }
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+onUnmounted(stopPolling)
+</script>
+
+<template>
+  <div class="workbench">
+    <section class="panel form-panel">
+      <div class="panel-head">
+        <h2>新建微调训练</h2>
+        <span class="badge badge-neutral">SFT · LoRA</span>
+      </div>
+
+      <form class="form-body" @submit.prevent="handleStart">
+        <div>
+          <label class="field-label" for="job-name">任务名称（可选）</label>
+          <input
+            id="job-name"
+            v-model="form.name"
+            class="input"
+            placeholder="留空自动按模型与时间命名"
+          />
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="job-model">底座模型</label>
+            <select
+              id="job-model"
+              v-model="form.modelName"
+              class="select"
+              @change="onModelSelect"
+            >
+              <option value="" disabled>选择可用底座模型</option>
+              <option v-for="m in readyModels" :key="m.name" :value="m.name">
+                {{ m.name }}
+              </option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="job-template">对话模板</label>
+            <select id="job-template" v-model="form.template" class="select">
+              <option value="qwen3">qwen3</option>
+              <option value="qwen">qwen</option>
+              <option value="llama3">llama3</option>
+              <option value="deepseek">deepseek</option>
+              <option value="mistral">mistral</option>
+              <option value="gemma">gemma</option>
+              <option value="default">default</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <div class="label-row">
+            <label class="field-label" for="job-dataset">训练数据集（仅本人数据）</label>
+            <button type="button" class="link-btn" @click="$emit('goDatasets')">
+              管理 / 导入数据集
+            </button>
+          </div>
+          <select id="job-dataset" v-model="form.datasetId" class="select">
+            <option value="" disabled>
+              {{ datasets.length ? '请选择数据集' : '暂无数据集，请先上传或导入示例' }}
+            </option>
+            <option v-for="ds in datasets" :key="ds.id" :value="ds.id">
+              {{ ds.name }}（{{ ds.sampleCount }} 条 · {{ ds.format }}）
+            </option>
+          </select>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="hp-epochs">训练轮数（Epochs）</label>
+            <input
+              id="hp-epochs"
+              v-model.number="form.numTrainEpochs"
+              class="input mono"
+              type="number"
+              min="1"
+              max="50"
+              step="1"
+            />
+          </div>
+          <div>
+            <label class="field-label" for="hp-lr">学习率（Learning Rate）</label>
+            <input
+              id="hp-lr"
+              v-model.number="form.learningRate"
+              class="input mono"
+              type="number"
+              min="0.000001"
+              max="0.01"
+              step="0.00001"
+            />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="hp-rank">LoRA 秩（Rank）</label>
+            <select id="hp-rank" v-model.number="form.loraRank" class="select mono" @change="form.loraAlpha = form.loraRank * 2">
+              <option :value="8">8（轻量风格）</option>
+              <option :value="16">16（均衡推荐）</option>
+              <option :value="32">32（强表达力）</option>
+              <option :value="64">64（高容量）</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="hp-quant">量化精度（QLoRA）</label>
+            <select id="hp-quant" v-model.number="form.quantizationBit" class="select mono">
+              <option :value="4">4-bit（24G 显卡推荐）</option>
+              <option :value="8">8-bit</option>
+              <option :value="0">不量化（BF16 全精度）</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <button
+            type="button"
+            class="toggle-adv"
+            @click="showAdvanced = !showAdvanced"
+          >
+            {{ showAdvanced ? '收起高阶参数' : '展开高阶参数（Batch / Cutoff / Alpha）' }}
+          </button>
+
+          <div v-if="showAdvanced" class="adv-grid">
+            <div>
+              <label class="field-label" for="hp-alpha">LoRA Alpha</label>
+              <input id="hp-alpha" v-model.number="form.loraAlpha" class="input mono" type="number" min="8" max="512" />
+            </div>
+            <div>
+              <label class="field-label" for="hp-cutoff">最大长度（Cutoff）</label>
+              <input id="hp-cutoff" v-model.number="form.cutoffLen" class="input mono" type="number" min="256" max="16384" step="256" />
+            </div>
+            <div>
+              <label class="field-label" for="hp-bs">单卡批大小</label>
+              <input id="hp-bs" v-model.number="form.perDeviceBatchSize" class="input mono" type="number" min="1" max="32" />
+            </div>
+            <div>
+              <label class="field-label" for="hp-ga">梯度累积步数</label>
+              <input id="hp-ga" v-model.number="form.gradientAccumulation" class="input mono" type="number" min="1" max="64" />
+            </div>
+          </div>
+        </div>
+
+        <div v-if="errorMsg" class="alert-err">{{ errorMsg }}</div>
+
+        <button
+          type="submit"
+          class="btn btn-primary launch-btn"
+          :disabled="submitting || readyModels.length === 0 || datasets.length === 0"
+        >
+          {{ submitting ? '正在下发到 GPU…' : '开始微调训练' }}
+        </button>
+      </form>
+    </section>
+
+    <section class="panel monitor-panel">
+      <div class="panel-head">
+        <div>
+          <h2>实时训练监视台</h2>
+          <p v-if="watchedJob" class="sub-line mono">
+            {{ watchedJob.name }} · {{ watchedJob.modelName }} · {{ watchedJob.datasetName }}
+          </p>
+        </div>
+        <div class="monitor-actions">
+          <select
+            v-if="jobs.length > 0"
+            class="select select-compact"
+            :value="watchedJobId"
+            @change="selectWatchJob(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="j in jobs" :key="j.id" :value="j.id">
+              {{ j.name }}（{{ jobStatusLabel(j.status) }}）
+            </option>
+          </select>
+          <button
+            v-if="watchedJob && (watchedJob.status === 'running' || watchedJob.status === 'queued')"
+            type="button"
+            class="btn btn-danger btn-sm"
+            :disabled="stopping"
+            @click="handleStopWatched"
+          >
+            {{ stopping ? '停止中…' : '停止训练' }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="watchedJob" class="metrics-strip">
+        <div class="metric-item">
+          <span class="metric-k">状态</span>
+          <span class="badge" :class="jobStatusClass(watchedJob.status)">
+            {{ jobStatusLabel(watchedJob.status) }}
+          </span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-k">进度</span>
+          <span class="metric-v mono">{{ watchedJob.progress.toFixed(1) }}%</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-k">步数</span>
+          <span class="metric-v mono">{{ watchedJob.currentStep }} / {{ watchedJob.totalSteps || '—' }}</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-k">当前 Loss</span>
+          <span class="metric-v mono">{{ watchedJob.currentLoss ? watchedJob.currentLoss.toFixed(4) : '—' }}</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-k">开始时间</span>
+          <span class="metric-v mono">{{ formatTime(watchedJob.startedAt || watchedJob.createdAt) }}</span>
+        </div>
+      </div>
+
+      <div v-if="watchedJob" class="progress-bar">
+        <div
+          class="progress-fill"
+          :class="watchedJob.status"
+          :style="{ width: `${Math.max(2, Math.min(100, watchedJob.progress))}%` }"
+        />
+      </div>
+
+      <div v-if="watchedJob?.errorMessage" class="alert-err" style="margin: 12px 18px 0">
+        {{ watchedJob.errorMessage }}
+      </div>
+
+      <pre ref="logPre" class="console-log mono">{{
+        watchedJob
+          ? logText || '等待训练进程输出日志…'
+          : '暂无运行中的训练任务。在左侧选好底座模型与数据集，点击「开始微调训练」后，这里会实时输出训练进度与 Loss 日志。'
+      }}</pre>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.workbench {
+  display: grid;
+  grid-template-columns: 400px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.form-panel {
+  padding: 18px;
+}
+
+.monitor-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 580px;
+  overflow: hidden;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.monitor-panel .panel-head {
+  padding: 16px 18px 0;
+  margin-bottom: 12px;
+}
+
+.panel-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.sub-line {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.link-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+.toggle-adv {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.adv-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px;
+  background: var(--bg-recessed);
+  border-radius: var(--radius-sm);
+}
+
+.launch-btn {
+  width: 100%;
+  height: 40px;
+  font-size: 14.5px;
+}
+
+.monitor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.select-compact {
+  height: 30px;
+  width: auto;
+  max-width: 240px;
+  font-size: 12.5px;
+}
+
+.metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line-subtle);
+  border-bottom: 1px solid var(--line-subtle);
+  background: #fafbf9;
+}
+
+.metric-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.metric-k {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.metric-v {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.progress-bar {
+  height: 4px;
+  background: var(--bg-recessed);
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.progress-fill.running,
+.progress-fill.queued {
+  background: var(--signal-run);
+}
+
+.progress-fill.failed {
+  background: var(--signal-err);
+}
+
+.console-log {
+  margin: 0;
+  flex: 1;
+  min-height: 400px;
+  max-height: 560px;
+  padding: 16px 18px;
+  background: var(--bg-console);
+  color: #d6e2db;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 1080px) {
+  .workbench {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

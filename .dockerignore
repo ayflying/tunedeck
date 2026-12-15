@@ -1,0 +1,12 @@
+.git
+.env
+data/users
+web/node_modules
+web/dist
+*.log
+*.exe
+*.bin
+*.safetensors
+*.gguf
+__pycache__
+.pytest_cache

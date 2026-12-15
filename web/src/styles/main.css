@@ -1,0 +1,216 @@
+/* TuneDeck 视觉规范：冷岩实验台面 + 仪器绿主操作 + 深碳实时训练监视台 */
+:root {
+  --bg-canvas: #f4f5f2;
+  --bg-surface: #ffffff;
+  --bg-recessed: #ecefe9;
+  --bg-console: #131816;
+  --ink-primary: #171d1a;
+  --ink-secondary: #4e5a53;
+  --ink-muted: #76827b;
+  --line-subtle: #d8ddd5;
+  --line-strong: #b9c2b7;
+  --accent: #1b5e4a;
+  --accent-hover: #144939;
+  --accent-soft: #e5f0ec;
+  --signal-run: #c56a1b;
+  --signal-run-soft: #fdf2e6;
+  --signal-ok: #1d6f49;
+  --signal-ok-soft: #e6f4ec;
+  --signal-err: #b8362b;
+  --signal-err-soft: #fbeae8;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-recessed);
+}
+
+.btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-danger {
+  background: var(--signal-err-soft);
+  border-color: #e4b5b0;
+  color: var(--signal-err);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #f7dad6;
+}
+
+.btn-sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.input,
+.select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  outline: none;
+}
+
+.input:focus,
+.select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.badge-running {
+  background: var(--signal-run-soft);
+  color: var(--signal-run);
+}
+
+.badge-succeeded {
+  background: var(--signal-ok-soft);
+  color: var(--signal-ok);
+}
+
+.badge-failed {
+  background: var(--signal-err-soft);
+  color: var(--signal-err);
+}
+
+.badge-neutral {
+  background: var(--bg-recessed);
+  color: var(--ink-secondary);
+}
+
+.alert-err {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #e7bab5;
+  background: var(--signal-err-soft);
+  color: var(--signal-err);
+  font-size: 13px;
+}
+
+.alert-info {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #c6dcd3;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+table.data-table th,
+table.data-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-subtle);
+  text-align: left;
+  vertical-align: middle;
+}
+
+table.data-table th {
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: #f9faf8;
+}
+
+table.data-table tbody tr:hover {
+  background: #fafbf9;
+}

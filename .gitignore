@@ -1,0 +1,30 @@
+﻿# 环境与敏感配置
+.env
+.env.local
+
+# 训练产物、权重与运行目录
+runtime/
+output/
+models/
+work/
+venv/
+wheels/
+data/users/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.gguf
+*.whl
+*.log
+
+# 前端依赖与构建产物
+web/node_modules/
+web/dist/
+
+# Go / Python 临时文件
+*.exe
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

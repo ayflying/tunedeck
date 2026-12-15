@@ -1,0 +1,67 @@
+-- TuneDeck PostgreSQL 初始化表结构（幂等，可重复执行）
+-- 所有业务数据表（数据集、训练任务）均强绑定 user_id，实现严格的用户数据隔离。
+
+CREATE TABLE IF NOT EXISTS td_users (
+    id            BIGSERIAL PRIMARY KEY,
+    username      VARCHAR(64)  NOT NULL UNIQUE,
+    display_name  VARCHAR(128) NOT NULL DEFAULT '',
+    password_hash TEXT         NOT NULL,
+    role          VARCHAR(16)  NOT NULL DEFAULT 'user',
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS td_sessions (
+    token_hash VARCHAR(64) PRIMARY KEY,
+    user_id    BIGINT      NOT NULL REFERENCES td_users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_td_sessions_user_id ON td_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_td_sessions_expires_at ON td_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS td_datasets (
+    id           VARCHAR(36)  PRIMARY KEY,
+    user_id      BIGINT       NOT NULL REFERENCES td_users(id) ON DELETE CASCADE,
+    name         VARCHAR(128) NOT NULL,
+    filename     VARCHAR(255) NOT NULL,
+    format       VARCHAR(32)  NOT NULL DEFAULT 'messages',
+    sample_count INT          NOT NULL DEFAULT 0,
+    size_bytes   BIGINT       NOT NULL DEFAULT 0,
+    rel_path     TEXT         NOT NULL,
+    preview_json TEXT         NOT NULL DEFAULT '[]',
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_td_datasets_user_created ON td_datasets(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS td_train_jobs (
+    id               VARCHAR(36)  PRIMARY KEY,
+    user_id          BIGINT       NOT NULL REFERENCES td_users(id) ON DELETE CASCADE,
+    name             VARCHAR(128) NOT NULL,
+    model_name       VARCHAR(255) NOT NULL,
+    model_path       TEXT         NOT NULL,
+    dataset_id       VARCHAR(36)  REFERENCES td_datasets(id) ON DELETE SET NULL,
+    dataset_name     VARCHAR(128) NOT NULL,
+    stage            VARCHAR(32)  NOT NULL DEFAULT 'sft',
+    finetuning_type  VARCHAR(32)  NOT NULL DEFAULT 'lora',
+    template         VARCHAR(64)  NOT NULL DEFAULT 'qwen3',
+    hyperparams_json TEXT         NOT NULL DEFAULT '{}',
+    status           VARCHAR(32)  NOT NULL DEFAULT 'queued',
+    progress         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    current_step     INT          NOT NULL DEFAULT 0,
+    total_steps      INT          NOT NULL DEFAULT 0,
+    current_loss     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    output_rel_dir   TEXT         NOT NULL,
+    log_rel_path     TEXT         NOT NULL,
+    error_message    TEXT         NOT NULL DEFAULT '',
+    started_at       TIMESTAMPTZ,
+    finished_at      TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_td_train_jobs_user_created ON td_train_jobs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_td_train_jobs_status ON td_train_jobs(status);
