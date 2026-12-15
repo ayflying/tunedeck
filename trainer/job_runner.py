@@ -163,11 +163,22 @@ class JobManager:
         self._lock = threading.Lock()
         self._jobs: dict[str, JobState] = {}
         self._active_job_id: str = ""
+        self._active_model_path: str = ""
 
     @property
     def active_job_id(self) -> str:
         with self._lock:
             return self._active_job_id
+
+    def is_model_in_use(self, model_name: str) -> bool:
+        """检查指定底座模型目录名是否正被当前活跃训练任务占用，防止误删。"""
+        with self._lock:
+            if not self._active_job_id or not self._active_model_path:
+                return False
+            active = self._jobs.get(self._active_job_id)
+            if not active or active.status not in ("queued", "running"):
+                return False
+            return Path(self._active_model_path).name == model_name
 
     def start_job(self, payload: dict[str, Any]) -> None:
         cli_bin = resolve_llamafactory_cli()
@@ -194,6 +205,7 @@ class JobManager:
             state = JobState(job_id=job_id, status="running", log_path=log_path)
             self._jobs[job_id] = state
             self._active_job_id = job_id
+            self._active_model_path = str(payload.get("modelPath") or "")
 
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -249,6 +261,7 @@ class JobManager:
             with self._lock:
                 if self._active_job_id == job_id:
                     self._active_job_id = ""
+                    self._active_model_path = ""
             with state.lock:
                 state.status = "failed"
                 state.error_message = str(exc)
@@ -333,6 +346,7 @@ class JobManager:
         with self._lock:
             if self._active_job_id == state.job_id:
                 self._active_job_id = ""
+                self._active_model_path = ""
 
 
 def _safe_resolve(root: Path, rel_path: str) -> Path:

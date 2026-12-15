@@ -66,6 +66,31 @@ export interface BaseModel {
   ready: boolean
 }
 
+export type ModelDownloadSource = 'modelscope' | 'hf-mirror' | 'huggingface'
+
+export interface ModelDownloadTask {
+  id: string
+  repoId: string
+  localName: string
+  source: ModelDownloadSource | string
+  revision: string
+  targetPath: string
+  status: 'queued' | 'downloading' | 'succeeded' | 'failed' | 'cancelled'
+  progress: number
+  downloadedBytes: number
+  errorMessage: string
+  createdAt: string
+  finishedAt: string | null
+}
+
+export interface StartModelDownloadPayload {
+  repoId: string
+  localName?: string
+  source: ModelDownloadSource
+  revision?: string
+  token?: string
+}
+
 export interface GPUInfo {
   name: string
   memoryUsedMb: number

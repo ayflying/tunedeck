@@ -33,10 +33,11 @@ services:
       HF_HOME: /work/.cache/huggingface
       TUNEDECK_TRAINER_TOKEN: ${TUNEDECK_TRAINER_TOKEN:-change_me_internal_token}
       TUNEDECK_DATA_DIR: /data
+      TUNEDECK_MODELS_DIR: /models
       TUNEDECK_OUTPUT_DIR: /output
       TUNEDECK_WORK_DIR: /work
     volumes:
-      - ./runtime/models:/models:ro
+      - ./runtime/models:/models
       - ./data:/data
       - ./runtime/output:/output
       - ./runtime/work:/work

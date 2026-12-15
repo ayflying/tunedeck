@@ -8,7 +8,7 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 
 WORKDIR /app/trainer
 
-COPY worker.py job_runner.py gpu_probe.py entrypoint.sh ./
+COPY worker.py job_runner.py gpu_probe.py model_downloader.py download_runner.py entrypoint.sh ./
 RUN chmod +x /app/trainer/entrypoint.sh
 
 RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
@@ -16,7 +16,7 @@ RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
       /opt/tunedeck-venv/bin/pip install --no-cache-dir -i "$PIP_INDEX_URL" \
         "transformers>=4.51.0,<5.0.0" "peft>=0.15.0" "trl>=0.11.0,<0.24.0" \
         "datasets>=3.6.0,<4.1.0" "accelerate>=1.5.0" "bitsandbytes>=0.45.0" \
-        "scipy" "sentencepiece" "tiktoken" "llamafactory"; \
+        "scipy" "sentencepiece" "tiktoken" "llamafactory" "modelscope"; \
     fi
 
 ENV PYTHONUNBUFFERED=1

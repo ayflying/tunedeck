@@ -49,7 +49,9 @@ cp .env.example .env
 - `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD`
 - `TUNEDECK_TRAINER_TOKEN`、`TUNEDECK_ADMIN_PASSWORD`
 
-底座模型放入 `./runtime/models`（或按需在 `docker-compose.yml` 的 `volumes` 中改成服务器模型目录，要求包含 `config.json`）。
+底座模型支持两种准备方式：
+- **控制台一键拉取（推荐）**：启动后使用管理员账号进入「底座模型」页，直接选择下载源（魔搭社区 ModelScope / HF 国内镜像 / HuggingFace 官方）并输入仓库 ID（如 `Qwen/Qwen3-8B`），后台自动下载至 `./runtime/models/.downloading/`，通过 `config.json` 校验后原子入库到 `./runtime/models`；中断后重试自动断点续传。
+- **手动放置 / 挂载已有目录**：将标准 HuggingFace 权重放入 `./runtime/models`（或在 `docker-compose.yml` 中改挂载服务器已有模型目录，要求包含 `config.json`）。
 
 ### 2. 拉取镜像并启动
 

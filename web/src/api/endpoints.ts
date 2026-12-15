@@ -4,6 +4,8 @@ import type {
   BaseModel,
   DashboardData,
   Dataset,
+  ModelDownloadTask,
+  StartModelDownloadPayload,
   TrainHyperparams,
   TrainerHealth,
   TrainJob,
@@ -34,6 +36,30 @@ export const systemApi = {
     return request<DashboardData>(`/dashboard${query}`)
   },
   models: () => request<{ models: BaseModel[] }>('/models'),
+}
+
+export const modelApi = {
+  list: () => request<{ models: BaseModel[] }>('/models'),
+  downloads: () => request<{ tasks: ModelDownloadTask[] }>('/models/downloads'),
+  startDownload: (payload: StartModelDownloadPayload) =>
+    request<{ task: ModelDownloadTask }>('/models/downloads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getDownload: (id: string) =>
+    request<{ task: ModelDownloadTask }>(`/models/downloads/${encodeURIComponent(id)}`),
+  downloadLogs: (id: string, offset: number) =>
+    request<{ content: string; nextOffset: number; eof: boolean }>(
+      `/models/downloads/${encodeURIComponent(id)}/logs?offset=${offset}`,
+    ),
+  cancelDownload: (id: string) =>
+    request<{ ok: boolean }>(`/models/downloads/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  remove: (name: string) =>
+    request<{ ok: boolean }>(`/models/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
 }
 
 export const datasetApi = {

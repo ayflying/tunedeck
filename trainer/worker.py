@@ -7,19 +7,26 @@ import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from gpu_probe import query_gpus
 from job_runner import JobManager, resolve_llamafactory_cli
+from model_downloader import ModelDownloadManager
 
 INTERNAL_TOKEN = os.environ.get("TUNEDECK_TRAINER_TOKEN", "tunedeck-internal-token")
 HOST = os.environ.get("TRAINER_HOST", "0.0.0.0")
 PORT = int(os.environ.get("TRAINER_PORT", "8090"))
 DATA_DIR = os.environ.get("TUNEDECK_DATA_DIR", "/data")
+MODELS_DIR = os.environ.get("TUNEDECK_MODELS_DIR", "/models")
 OUTPUT_DIR = os.environ.get("TUNEDECK_OUTPUT_DIR", "/output")
 WORK_DIR = os.environ.get("TUNEDECK_WORK_DIR", "/work")
 
 manager = JobManager(data_dir=DATA_DIR, output_dir=OUTPUT_DIR, work_dir=WORK_DIR)
+download_manager = ModelDownloadManager(
+    models_dir=MODELS_DIR,
+    work_dir=WORK_DIR,
+    is_model_in_use=manager.is_model_in_use,
+)
 
 
 class TrainerHandler(BaseHTTPRequestHandler):
@@ -79,6 +86,24 @@ class TrainerHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, manager.read_logs(parts[1], offset))
             return
 
+        if parsed.path == "/models/downloads":
+            self._send_json(HTTPStatus.OK, {"tasks": download_manager.list_tasks()})
+            return
+
+        if len(parts) == 3 and parts[0] == "models" and parts[1] == "downloads":
+            task = download_manager.get_task(parts[2])
+            if not task:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到该模型下载任务"})
+                return
+            self._send_json(HTTPStatus.OK, task)
+            return
+
+        if len(parts) == 4 and parts[0] == "models" and parts[1] == "downloads" and parts[3] == "logs":
+            qs = parse_qs(parsed.query)
+            offset = int((qs.get("offset") or ["0"])[0])
+            self._send_json(HTTPStatus.OK, download_manager.read_logs(parts[2], offset))
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到接口"})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -99,6 +124,44 @@ class TrainerHandler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "stop":
             manager.stop_job(parts[1])
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if parsed.path == "/models/downloads":
+            try:
+                payload = self._read_json()
+                task = download_manager.start_download(payload)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"task": task})
+            return
+
+        if len(parts) == 4 and parts[0] == "models" and parts[1] == "downloads" and parts[3] == "cancel":
+            if not download_manager.cancel_download(parts[2]):
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到该模型下载任务"})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到接口"})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        if not self._authorized():
+            return
+        parsed = urlparse(self.path)
+        parts = [p for p in parsed.path.split("/") if p]
+
+        if len(parts) == 2 and parts[0] == "models":
+            model_name = unquote(parts[1])
+            try:
+                download_manager.delete_model(model_name)
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             self._send_json(HTTPStatus.OK, {"ok": True})
             return
 

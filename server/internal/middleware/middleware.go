@@ -122,6 +122,8 @@ func mapHTTPStatus(code gcode.Code) int {
 		return http.StatusBadRequest
 	case gcode.CodeNotAuthorized.Code():
 		return http.StatusUnauthorized
+	case gcode.CodeSecurityReason.Code():
+		return http.StatusForbidden
 	case gcode.CodeNotFound.Code():
 		return http.StatusNotFound
 	default:

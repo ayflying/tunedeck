@@ -97,6 +97,22 @@ type BaseModel struct {
 	Ready               bool   `json:"ready"`
 }
 
+// ModelDownloadTask 表示 trainer 侧正在运行或已结束的公共底座模型拉取任务。
+type ModelDownloadTask struct {
+	ID              string  `json:"id"`
+	RepoID          string  `json:"repoId"`
+	LocalName       string  `json:"localName"`
+	Source          string  `json:"source"`
+	Revision        string  `json:"revision"`
+	TargetPath      string  `json:"targetPath"`
+	Status          string  `json:"status"`
+	Progress        float64 `json:"progress"`
+	DownloadedBytes int64   `json:"downloadedBytes"`
+	ErrorMessage    string  `json:"errorMessage"`
+	CreatedAt       string  `json:"createdAt"`
+	FinishedAt      *string `json:"finishedAt"`
+}
+
 // GPUInfo 描述单张显卡的实时状态。
 type GPUInfo struct {
 	Name          string  `json:"name"`

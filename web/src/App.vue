@@ -211,6 +211,7 @@ onUnmounted(() => {
           v-else
           :models="models"
           :loading="loadingStatus"
+          :is-admin="auth.user?.role === 'admin'"
           @refresh="loadModels"
           @select-for-train="handleSelectModelForTrain"
         />
