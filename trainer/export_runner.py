@@ -147,8 +147,10 @@ def _convert_to_gguf(cfg: dict[str, Any], hf_dir: Path, out_dir: Path) -> str:
     final_path = out_dir / final_name
 
     env = os.environ.copy()
-    ld_path = env.get("LD_LIBRARY_PATH", "")
-    env["LD_LIBRARY_PATH"] = f"{LLAMA_CPP_DIR}:{ld_path}" if ld_path else str(LLAMA_CPP_DIR)
+    ld_parts = [str(LLAMA_CPP_DIR), "/opt/conda/lib"]
+    if env.get("LD_LIBRARY_PATH"):
+        ld_parts.append(env["LD_LIBRARY_PATH"])
+    env["LD_LIBRARY_PATH"] = ":".join(ld_parts)
     py_path = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{LLAMA_CPP_DIR}:{py_path}" if py_path else str(LLAMA_CPP_DIR)
 

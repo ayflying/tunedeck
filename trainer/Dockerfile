@@ -31,12 +31,16 @@ RUN set -eux; \
     chmod +x /opt/llama-cpp/llama-quantize; \
     tar -xzf /tmp/llama-src.tar.gz -C /tmp/llama-src --strip-components=1 \
       "llama.cpp-${LLAMA_CPP_TAG}/convert_hf_to_gguf.py" \
+      "llama.cpp-${LLAMA_CPP_TAG}/conversion" \
       "llama.cpp-${LLAMA_CPP_TAG}/gguf-py"; \
     cp /tmp/llama-src/convert_hf_to_gguf.py /opt/llama-cpp/convert_hf_to_gguf.py; \
+    cp -r /tmp/llama-src/conversion /opt/llama-cpp/conversion; \
     cp -r /tmp/llama-src/gguf-py/gguf /opt/llama-cpp/gguf; \
-    test -x /opt/llama-cpp/llama-quantize; \
-    test -f /opt/llama-cpp/convert_hf_to_gguf.py; \
-    test -d /opt/llama-cpp/gguf; \
+    if [ -f /opt/conda/lib/libgomp.so.1 ]; then ln -sf /opt/conda/lib/libgomp.so.1 /opt/llama-cpp/libgomp.so.1; fi; \
+    ! (LD_LIBRARY_PATH=/opt/llama-cpp:/opt/conda/lib ldd /opt/llama-cpp/llama-quantize | grep "not found"); \
+    if [ -x /opt/tunedeck-venv/bin/python ]; then \
+      /opt/tunedeck-venv/bin/python /opt/llama-cpp/convert_hf_to_gguf.py --help >/dev/null; \
+    fi; \
     rm -rf /tmp/llama-bin /tmp/llama-bin.tar.gz /tmp/llama-src /tmp/llama-src.tar.gz
 
 # 3. 最后拷贝轻量 Python 业务逻辑，后续迭代仅重建几十 KB 的顶层

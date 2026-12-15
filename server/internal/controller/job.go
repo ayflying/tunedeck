@@ -114,19 +114,21 @@ func (c *JobController) Artifacts(ctx context.Context, req *jobv1.ListArtifactsR
 	return &jobv1.ListArtifactsRes{Files: files}, nil
 }
 
-// DownloadArtifact 提供流式文件下载（不走 JSON 包装）。
-func (c *JobController) DownloadArtifact(r *ghttp.Request) {
-	user, err := middleware.CurrentUser(r.GetCtx())
-	if err != nil {
-		r.SetError(err)
-		return
+// NewJobDownloadHandler 返回流式任务产物下载处理器（独立于 Controller 方法，避免被 GoFrame Bind 自动注册冲突路由）。
+func NewJobDownloadHandler(jobSvc *service.JobService) func(r *ghttp.Request) {
+	return func(r *ghttp.Request) {
+		user, err := middleware.CurrentUser(r.GetCtx())
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		jobID := r.Get("id").String()
+		relPath := r.GetQuery("path").String()
+		absPath, filename, err := jobSvc.ResolveArtifactFile(r.GetCtx(), user.ID, jobID, relPath)
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		r.Response.ServeFileDownload(absPath, filename)
 	}
-	jobID := r.Get("id").String()
-	relPath := r.GetQuery("path").String()
-	absPath, filename, err := c.jobSvc.ResolveArtifactFile(r.GetCtx(), user.ID, jobID, relPath)
-	if err != nil {
-		r.SetError(err)
-		return
-	}
-	r.Response.ServeFileDownload(absPath, filename)
 }

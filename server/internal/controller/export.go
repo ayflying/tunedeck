@@ -119,19 +119,22 @@ func (c *ExportController) Artifacts(ctx context.Context, req *exportv1.ListExpo
 	return &exportv1.ListExportArtifactsRes{Files: files}, nil
 }
 
-// DownloadArtifact 提供流式导出产物（GGUF / Modelfile / safetensors）下载。
-func (c *ExportController) DownloadArtifact(r *ghttp.Request) {
-	user, err := middleware.CurrentUser(r.GetCtx())
-	if err != nil {
-		r.SetError(err)
-		return
+// NewExportDownloadHandler 返回流式融合导出产物（GGUF / Modelfile / safetensors）下载处理器，
+// 独立于 Controller 方法以避免被 GoFrame Bind 自动注册冲突路由。
+func NewExportDownloadHandler(exportSvc *service.ExportService) func(r *ghttp.Request) {
+	return func(r *ghttp.Request) {
+		user, err := middleware.CurrentUser(r.GetCtx())
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		exportID := r.Get("id").String()
+		relPath := r.GetQuery("path").String()
+		absPath, filename, err := exportSvc.ResolveArtifactFile(r.GetCtx(), user.ID, exportID, relPath)
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		r.Response.ServeFileDownload(absPath, filename)
 	}
-	exportID := r.Get("id").String()
-	relPath := r.GetQuery("path").String()
-	absPath, filename, err := c.exportSvc.ResolveArtifactFile(r.GetCtx(), user.ID, exportID, relPath)
-	if err != nil {
-		r.SetError(err)
-		return
-	}
-	r.Response.ServeFileDownload(absPath, filename)
 }
