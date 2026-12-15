@@ -1,25 +1,29 @@
-/* TuneDeck 视觉规范：冷岩实验台面 + 仪器绿主操作 + 深碳实时训练监视台 */
+/* TuneDeck 视觉规范：清爽极简冷灰画布 + 现代钴蓝主强调 + 午夜蓝黑日志终端 */
 :root {
-  --bg-canvas: #f4f5f2;
+  --bg-canvas: #f6f8fa;
   --bg-surface: #ffffff;
-  --bg-recessed: #ecefe9;
-  --bg-console: #131816;
-  --ink-primary: #171d1a;
-  --ink-secondary: #4e5a53;
-  --ink-muted: #76827b;
-  --line-subtle: #d8ddd5;
-  --line-strong: #b9c2b7;
-  --accent: #1b5e4a;
-  --accent-hover: #144939;
-  --accent-soft: #e5f0ec;
-  --signal-run: #c56a1b;
-  --signal-run-soft: #fdf2e6;
-  --signal-ok: #1d6f49;
-  --signal-ok-soft: #e6f4ec;
-  --signal-err: #b8362b;
-  --signal-err-soft: #fbeae8;
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  --bg-recessed: #eef2f6;
+  --bg-subtle: #f8fafc;
+  --bg-console: #0f172a;
+  --ink-console: #e2e8f0;
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+  --line-subtle: #e2e8f0;
+  --line-strong: #cbd5e1;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-border: #bfdbfe;
+  --signal-run: #d97706;
+  --signal-run-soft: #fffbeb;
+  --signal-ok: #059669;
+  --signal-ok-soft: #ecfdf5;
+  --signal-err: #dc2626;
+  --signal-err-soft: #fef2f2;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
   --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
 }
@@ -59,6 +63,7 @@ textarea {
   background: var(--bg-surface);
   border: 1px solid var(--line-subtle);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
 }
 
 .btn {
@@ -74,7 +79,7 @@ textarea {
   color: var(--ink-primary);
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .btn:hover:not(:disabled) {
@@ -99,12 +104,12 @@ textarea {
 
 .btn-danger {
   background: var(--signal-err-soft);
-  border-color: #e4b5b0;
+  border-color: #fecaca;
   color: var(--signal-err);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: #f7dad6;
+  background: #fee2e2;
 }
 
 .btn-sm {
@@ -130,12 +135,13 @@ textarea {
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .input:focus,
 .select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .badge {
@@ -172,7 +178,7 @@ textarea {
 .alert-err {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid #e7bab5;
+  border: 1px solid #fecaca;
   background: var(--signal-err-soft);
   color: var(--signal-err);
   font-size: 13px;
@@ -181,7 +187,7 @@ textarea {
 .alert-info {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid #c6dcd3;
+  border: 1px solid var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 13px;
@@ -208,9 +214,9 @@ table.data-table td {
 table.data-table th {
   font-weight: 600;
   color: var(--ink-secondary);
-  background: #f9faf8;
+  background: var(--bg-subtle);
 }
 
 table.data-table tbody tr:hover {
-  background: #fafbf9;
+  background: var(--bg-subtle);
 }

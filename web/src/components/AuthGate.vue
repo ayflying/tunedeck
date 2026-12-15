@@ -116,7 +116,7 @@ async function onSubmit() {
   place-items: center;
   padding: 24px;
   background:
-    radial-gradient(circle at 18% 12%, rgba(27, 94, 74, 0.08), transparent 42%),
+    radial-gradient(circle at 18% 12%, rgba(37, 99, 235, 0.08), transparent 45%),
     var(--bg-canvas);
 }
 

@@ -331,9 +331,9 @@ onUnmounted(() => {
 }
 
 .content-area {
-  padding: 20px;
-  max-width: 1380px;
+  padding: 20px 24px;
   width: 100%;
+  flex: 1;
 }
 
 @media (max-width: 820px) {

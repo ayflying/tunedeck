@@ -582,7 +582,7 @@ onUnmounted(stopPolling)
   padding: 10px 18px;
   border-top: 1px solid var(--line-subtle);
   border-bottom: 1px solid var(--line-subtle);
-  background: #fafbf9;
+  background: var(--bg-subtle);
 }
 
 .metric-item {
@@ -628,7 +628,7 @@ onUnmounted(stopPolling)
   max-height: 560px;
   padding: 16px 18px;
   background: var(--bg-console);
-  color: #d6e2db;
+  color: var(--ink-console);
   font-size: 12.5px;
   line-height: 1.55;
   overflow: auto;

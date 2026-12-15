@@ -244,7 +244,7 @@ function parsePreview(raw: string): unknown[] {
   padding: 14px;
   border-radius: var(--radius-sm);
   background: var(--bg-console);
-  color: #dbe5df;
+  color: var(--ink-console);
   font-size: 12.5px;
   overflow-x: auto;
   max-height: 360px;

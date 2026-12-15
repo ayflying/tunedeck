@@ -253,7 +253,7 @@ async function handleDownload(file: ArtifactFile) {
   padding: 14px;
   border-radius: var(--radius-sm);
   background: var(--bg-console);
-  color: #d6e2db;
+  color: var(--ink-console);
   font-size: 12.5px;
   max-height: 360px;
   overflow: auto;
