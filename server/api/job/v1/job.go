@@ -22,6 +22,7 @@ type CreateJobReq struct {
 	Stage          string                 `json:"stage" d:"sft"`
 	FinetuningType string                 `json:"finetuningType" d:"lora"`
 	Template       string                 `json:"template"`
+	ResumeJobID    string                 `json:"resumeJobId" dc:"可选，接续微调来源任务 ID（需已完成且同底座）"`
 	Hyperparams    model.TrainHyperparams `json:"hyperparams"`
 }
 

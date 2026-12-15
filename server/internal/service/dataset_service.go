@@ -62,7 +62,19 @@ func (s *DatasetService) SaveUploaded(ctx context.Context, userID int64, name, f
 	if err != nil {
 		return nil, err
 	}
+	return s.SaveNormalized(ctx, userID, name, filename, format, normalized, count, preview)
+}
 
+// SaveNormalized 将已标准化校验好的 JSONL 写入当前用户的专属目录并落库。
+// 普通上传与 AI 智能导入统一复用此入口，确保路径隔离与数据结构完全一致。
+func (s *DatasetService) SaveNormalized(
+	ctx context.Context,
+	userID int64,
+	name, filename, format string,
+	normalized []byte,
+	count int,
+	preview []json.RawMessage,
+) (*model.Dataset, error) {
 	datasetID := uuid.NewString()
 	cleanName := strings.TrimSpace(name)
 	if cleanName == "" {
@@ -84,6 +96,9 @@ func (s *DatasetService) SaveUploaded(ctx context.Context, userID int64, name, f
 		return nil, gerror.Wrap(err, "写入数据集文件失败")
 	}
 
+	if preview == nil {
+		preview = []json.RawMessage{}
+	}
 	previewBytes, _ := json.Marshal(preview)
 	ds, err := s.datasets.Create(ctx, &model.Dataset{
 		ID:          datasetID,
@@ -176,12 +191,12 @@ func parseAndNormalizeJSONL(raw []byte) ([]byte, string, int, []json.RawMessage,
 		return nil, "", 0, nil, gerror.NewCode(gcode.CodeInvalidParameter, "数据集中没有有效样本")
 	}
 
-	// 根据首条记录识别训练格式：messages（OpenAI/ShareGPT 对话）或 alpaca（指令微调）
+	// 根据首条记录识别训练格式：messages/sharegpt/alpaca（SFT 指令微调）或 text（PT 增量预训练）
 	format := detectDatasetFormat(records[0])
 	if format == "" {
 		return nil, "", 0, nil, gerror.NewCode(
 			gcode.CodeInvalidParameter,
-			"无法识别的数据格式：每条记录需包含 messages（对话格式）或 instruction+output（Alpaca 格式）",
+			"无法识别的数据格式：每条记录需包含 messages（对话）、instruction+output（Alpaca）或 text（增量预训练纯文本）",
 		)
 	}
 
@@ -212,6 +227,9 @@ func detectDatasetFormat(sample map[string]any) string {
 	}
 	if _, ok := sample["instruction"]; ok {
 		return "alpaca"
+	}
+	if _, ok := sample["text"]; ok {
+		return "text"
 	}
 	return ""
 }

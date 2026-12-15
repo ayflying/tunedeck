@@ -31,6 +31,7 @@ type CreateJobInput struct {
 	Stage          string
 	FinetuningType string
 	Template       string
+	ResumeJobID    string
 	Hyperparams    model.TrainHyperparams
 }
 
@@ -71,10 +72,45 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 	}
 
 	hp := normalizeHyperparams(in.Hyperparams)
-	stage := strings.TrimSpace(in.Stage)
+	stage := strings.ToLower(strings.TrimSpace(in.Stage))
 	if stage == "" {
-		stage = "sft"
+		if ds.Format == "text" {
+			stage = "pt"
+		} else {
+			stage = "sft"
+		}
 	}
+	if stage != "sft" && stage != "pt" {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "训练阶段仅支持 sft（指令微调）或 pt（增量预训练）")
+	}
+	if stage == "sft" && ds.Format == "text" {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选数据集是纯文本（text）格式，请将训练模式切换为 PT（增量预训练）")
+	}
+	if stage == "pt" && ds.Format != "text" {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选数据集是对话/指令格式，请将训练模式切换为 SFT（指令微调）")
+	}
+
+	var (
+		resumeJobID        = strings.TrimSpace(in.ResumeJobID)
+		resumeOutputRelDir string
+	)
+	if resumeJobID != "" {
+		prevJob, prevErr := s.jobs.GetByIDForUser(ctx, resumeJobID, userID)
+		if prevErr != nil {
+			return nil, prevErr
+		}
+		if prevJob == nil {
+			return nil, gerror.NewCode(gcode.CodeNotFound, "指定的接续微调来源任务不存在或无权访问")
+		}
+		if prevJob.Status != consts.JobStatusSucceeded {
+			return nil, gerror.NewCode(gcode.CodeInvalidParameter, "仅支持从已成功完成的任务继续微调")
+		}
+		if prevJob.ModelName != in.ModelName {
+			return nil, gerror.NewCodef(gcode.CodeInvalidParameter, "接续微调必须使用相同底座模型（来源任务底座为 %s）", prevJob.ModelName)
+		}
+		resumeOutputRelDir = prevJob.OutputRelDir
+	}
+
 	ftType := strings.TrimSpace(in.FinetuningType)
 	if ftType == "" {
 		ftType = "lora"
@@ -113,6 +149,7 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		Stage:          stage,
 		FinetuningType: ftType,
 		Template:       tmpl,
+		ResumeJobID:    resumeJobID,
 		Hyperparams:    hp,
 		Status:         consts.JobStatusQueued,
 		OutputRelDir:   outputRelDir,
@@ -130,10 +167,11 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		DatasetFormat:  ds.Format,
 		OutputRelDir:   job.OutputRelDir,
 		LogRelPath:     job.LogRelPath,
-		Stage:          job.Stage,
-		FinetuningType: job.FinetuningType,
-		Template:       job.Template,
-		Hyperparams:    job.Hyperparams,
+		Stage:              job.Stage,
+		FinetuningType:     job.FinetuningType,
+		Template:           job.Template,
+		ResumeOutputRelDir: resumeOutputRelDir,
+		Hyperparams:        job.Hyperparams,
 	}
 	if err = s.trainer.StartJob(ctx, startReq); err != nil {
 		now := time.Now()

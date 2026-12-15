@@ -206,7 +206,12 @@ onUnmounted(() => {
           @go-datasets="activeTab = 'datasets'"
         />
         <JobListPanel v-else-if="activeTab === 'jobs'" :jobs="jobs" @changed="loadJobs(); loadStatus()" />
-        <DatasetPanel v-else-if="activeTab === 'datasets'" :datasets="datasets" @changed="loadDatasets" />
+        <DatasetPanel
+          v-else-if="activeTab === 'datasets'"
+          :datasets="datasets"
+          :is-admin="auth.user?.role === 'admin'"
+          @changed="loadDatasets"
+        />
         <ModelListPanel
           v-else
           :models="models"

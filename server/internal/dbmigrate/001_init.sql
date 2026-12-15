@@ -65,3 +65,13 @@ CREATE TABLE IF NOT EXISTS td_train_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_td_train_jobs_user_created ON td_train_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_td_train_jobs_status ON td_train_jobs(status);
+
+-- 兼容旧库平滑增量字段：记录两阶段接续微调（例如 PT -> SFT）的来源任务 ID
+ALTER TABLE td_train_jobs ADD COLUMN IF NOT EXISTS resume_job_id VARCHAR(36) NOT NULL DEFAULT '';
+
+-- 系统配置表（用于持久化 OpenAI 兼容接口配置等全局设置，由管理员维护）
+CREATE TABLE IF NOT EXISTS td_settings (
+    key        VARCHAR(64) PRIMARY KEY,
+    value      TEXT        NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

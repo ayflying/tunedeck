@@ -2,10 +2,13 @@
 import { ref } from 'vue'
 import { datasetApi } from '@/api/endpoints'
 import { formatBytes, formatTime } from '@/api/http'
+import AiConfigCard from '@/components/AiConfigCard.vue'
+import SmartImportPanel from '@/components/SmartImportPanel.vue'
 import type { Dataset } from '@/types/api'
 
-defineProps<{
+const props = defineProps<{
   datasets: Dataset[]
+  isAdmin: boolean
 }>()
 
 const emit = defineEmits<{
@@ -16,6 +19,7 @@ const name = ref('')
 const selectedFile = ref<File | null>(null)
 const uploading = ref(false)
 const importing = ref(false)
+const showDirectUpload = ref(false)
 const message = ref('')
 const errorMsg = ref('')
 const previewDataset = ref<Dataset | null>(null)
@@ -82,30 +86,43 @@ function parsePreview(raw: string): unknown[] {
     return []
   }
 }
+
+function formatStageHint(format: string): string {
+  return format === 'text' ? 'PT 增量预训练' : 'SFT 指令微调'
+}
 </script>
 
 <template>
   <div class="stack">
+    <AiConfigCard :is-admin="props.isAdmin" />
+
+    <SmartImportPanel @imported="emit('changed')" />
+
     <section class="panel section-box">
       <div class="section-head">
         <div>
-          <h2>上传私有数据集</h2>
+          <h2>我的数据集（{{ datasets.length }}）</h2>
           <p class="desc">
-            支持 <code>.jsonl</code> 或 JSON 数组，自动识别 <code>messages</code>（对话）和 <code>alpaca</code>（指令）格式，严格按当前账号隔离存储。
+            严格按当前账号隔离存储；已有标准 <code>.jsonl</code> / <code>.json</code> 也可直接上传或导入内置示例。
           </p>
         </div>
-        <button type="button" class="btn btn-sm" :disabled="importing" @click="handleImportSample">
-          {{ importing ? '导入中…' : '一键导入内置示例' }}
-        </button>
+        <div class="head-actions">
+          <button type="button" class="btn btn-sm" @click="showDirectUpload = !showDirectUpload">
+            {{ showDirectUpload ? '收起直传 JSONL' : '直接上传标准 JSONL' }}
+          </button>
+          <button type="button" class="btn btn-sm" :disabled="importing" @click="handleImportSample">
+            {{ importing ? '导入中…' : '一键导入内置示例' }}
+          </button>
+        </div>
       </div>
 
-      <form class="upload-row" @submit.prevent="handleUpload">
+      <form v-if="showDirectUpload" class="upload-row" @submit.prevent="handleUpload">
         <div class="col-name">
           <label class="field-label" for="ds-name">数据集名称</label>
           <input id="ds-name" v-model="name" class="input" placeholder="例如：中文对话微调集 v1" />
         </div>
         <div class="col-file">
-          <label class="field-label" for="ds-file">选择文件（.jsonl / .json）</label>
+          <label class="field-label" for="ds-file">选择文件（messages / alpaca / text 格式 JSONL）</label>
           <input
             id="ds-file"
             class="input file-input"
@@ -121,17 +138,11 @@ function parsePreview(raw: string): unknown[] {
         </div>
       </form>
 
-      <div v-if="errorMsg" class="alert-err" style="margin-top: 12px">{{ errorMsg }}</div>
-      <div v-if="message" class="alert-info" style="margin-top: 12px">{{ message }}</div>
-    </section>
-
-    <section class="panel section-box">
-      <div class="section-head">
-        <h2>我的数据集（{{ datasets.length }}）</h2>
-      </div>
+      <div v-if="errorMsg" class="alert-err" style="margin-bottom: 12px">{{ errorMsg }}</div>
+      <div v-if="message" class="alert-info" style="margin-bottom: 12px">{{ message }}</div>
 
       <div v-if="datasets.length === 0" class="empty-box">
-        还没有数据集。你可以上传本地 JSONL 文件，或点击右上角「一键导入内置示例」立即体验训练。
+        还没有数据集。你可以在上方直接上传源码/文档/链接让 AI 自动整理，或点击右上角「一键导入内置示例」立即体验训练。
       </div>
 
       <div v-else class="table-wrap">
@@ -139,7 +150,7 @@ function parsePreview(raw: string): unknown[] {
           <thead>
             <tr>
               <th>名称</th>
-              <th>格式</th>
+              <th>适用模式 / 格式</th>
               <th>样本条数</th>
               <th>体积</th>
               <th>上传时间</th>
@@ -152,7 +163,17 @@ function parsePreview(raw: string): unknown[] {
                 <strong>{{ ds.name }}</strong>
                 <div class="sub-file mono">{{ ds.filename }}</div>
               </td>
-              <td><span class="badge badge-neutral mono">{{ ds.format }}</span></td>
+              <td>
+                <div class="fmt-cell">
+                  <span
+                    class="badge"
+                    :class="ds.format === 'text' ? 'badge-running' : 'badge-succeeded'"
+                  >
+                    {{ formatStageHint(ds.format) }}
+                  </span>
+                  <span class="badge badge-neutral mono">{{ ds.format }}</span>
+                </div>
+              </td>
               <td class="mono">{{ ds.sampleCount }}</td>
               <td class="mono">{{ formatBytes(ds.sizeBytes) }}</td>
               <td class="mono">{{ formatTime(ds.createdAt) }}</td>
@@ -196,6 +217,7 @@ function parsePreview(raw: string): unknown[] {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 14px;
 }
 
@@ -210,11 +232,21 @@ function parsePreview(raw: string): unknown[] {
   color: var(--ink-secondary);
 }
 
+.head-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .upload-row {
   display: grid;
   grid-template-columns: 1fr 1.2fr auto;
   gap: 12px;
   align-items: end;
+  padding: 12px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-subtle);
 }
 
 .file-input {
@@ -224,6 +256,12 @@ function parsePreview(raw: string): unknown[] {
 .sub-file {
   font-size: 12px;
   color: var(--ink-muted);
+}
+
+.fmt-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .row-actions {

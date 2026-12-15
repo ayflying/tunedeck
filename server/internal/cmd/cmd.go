@@ -32,13 +32,16 @@ var Main = gcmd.Command{
 		}
 
 		var (
-			userStore    = store.NewUserStore()
-			datasetStore = store.NewDatasetStore()
-			jobStore     = store.NewJobStore()
-			trainerCli   = trainerclient.New(appCfg.TrainerURL, appCfg.TrainerToken)
+			userStore     = store.NewUserStore()
+			datasetStore  = store.NewDatasetStore()
+			jobStore      = store.NewJobStore()
+			settingsStore = store.NewSettingsStore()
+			trainerCli    = trainerclient.New(appCfg.TrainerURL, appCfg.TrainerToken)
 
 			authSvc      = service.NewAuthService(appCfg, userStore)
+			aiSvc        = service.NewAIService(appCfg, settingsStore)
 			datasetSvc   = service.NewDatasetService(appCfg, datasetStore)
+			ingestSvc    = service.NewIngestService(datasetSvc, aiSvc)
 			modelSvc     = service.NewModelService(appCfg, trainerCli)
 			jobSvc       = service.NewJobService(appCfg, jobStore, datasetSvc, modelSvc, trainerCli)
 			telemetrySvc = service.NewTelemetryService(appCfg, trainerCli)
@@ -48,8 +51,10 @@ var Main = gcmd.Command{
 			authPublicCtrl  = controller.NewAuthPublicController(authSvc)
 			authPrivateCtrl = controller.NewAuthPrivateController(authSvc)
 			systemCtrl      = controller.NewSystemController(trainerCli, modelSvc, dashboardSvc)
+			aiCtrl          = controller.NewAIController(aiSvc)
 			modelCtrl       = controller.NewModelController(modelSvc)
 			datasetCtrl     = controller.NewDatasetController(datasetSvc)
+			ingestCtrl      = controller.NewIngestController(ingestSvc)
 			jobCtrl         = controller.NewJobController(jobSvc)
 		)
 
@@ -72,7 +77,7 @@ var Main = gcmd.Command{
 			// 受保护业务接口：统一要求已登录，内部严格按 user_id 隔离数据
 			group.Group("/", func(authed *ghttp.RouterGroup) {
 				authed.Middleware(middleware.RequireAuth(authSvc))
-				authed.Bind(authPrivateCtrl, systemCtrl, modelCtrl, datasetCtrl, jobCtrl)
+				authed.Bind(authPrivateCtrl, systemCtrl, aiCtrl, modelCtrl, datasetCtrl, ingestCtrl, jobCtrl)
 				authed.GET("/jobs/{id}/artifacts/download", jobCtrl.DownloadArtifact)
 			})
 		})

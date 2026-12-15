@@ -44,6 +44,7 @@ export interface TrainJob {
   stage: string
   finetuningType: string
   template: string
+  resumeJobId?: string
   hyperparams: TrainHyperparams
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: number
@@ -189,4 +190,55 @@ export interface DashboardData {
   lossCurve: LossPoint[]
   logTail: string[]
   recentJobs: TrainJob[]
+}
+
+export interface AIProviderView {
+  configured: boolean
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+  maskedKey: string
+}
+
+export type IngestSourceType = 'files' | 'git' | 'urls'
+
+export interface IngestAnalysis {
+  sessionId: string
+  name: string
+  sourceType: IngestSourceType | string
+  sourceLabel: string
+  totalFiles: number
+  skippedFiles: number
+  totalChars: number
+  totalChunks: number
+  samplePaths: string[]
+  dominantKind: string
+  aiUsed: boolean
+  recommendedStage: 'sft' | 'pt'
+  reason: string
+  systemPrompt: string
+  instruction: string
+  estimatedSamples: number
+  previewSamples: unknown[]
+  previewWarning?: string
+}
+
+export interface IngestTask {
+  id: string
+  sessionId: string
+  name: string
+  sourceType: string
+  stage: 'sft' | 'pt' | string
+  format: string
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled'
+  processedChunks: number
+  totalChunks: number
+  generatedSamples: number
+  progress: number
+  datasetId: string
+  datasetName: string
+  errorMessage: string
+  logs: string[]
+  createdAt: string
+  finishedAt: string | null
 }

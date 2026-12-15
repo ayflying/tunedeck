@@ -23,6 +23,9 @@ type AppConfig struct {
 	AllowRegister   bool
 	AdminUsername   string
 	AdminPassword   string
+	AIBaseURL       string
+	AIAPIKey        string
+	AIModel         string
 }
 
 // Load 从 GoFrame 配置与环境变量加载统一配置，确保容器编排下只需设置 env 即可生效。
@@ -39,6 +42,9 @@ func Load(ctx context.Context) *AppConfig {
 		AllowRegister:   boolCfg(ctx, cfg, "tunedeck.allowRegister", "TUNEDECK_ALLOW_REGISTER", true),
 		AdminUsername:   strings.TrimSpace(strCfg(ctx, cfg, "tunedeck.adminUsername", "TUNEDECK_ADMIN_USERNAME", "")),
 		AdminPassword:   strCfg(ctx, cfg, "tunedeck.adminPassword", "TUNEDECK_ADMIN_PASSWORD", ""),
+		AIBaseURL:       strings.TrimRight(strCfg(ctx, cfg, "tunedeck.aiBaseUrl", "TUNEDECK_AI_BASE_URL", ""), "/"),
+		AIAPIKey:        strings.TrimSpace(strCfg(ctx, cfg, "tunedeck.aiApiKey", "TUNEDECK_AI_API_KEY", "")),
+		AIModel:         strings.TrimSpace(strCfg(ctx, cfg, "tunedeck.aiModel", "TUNEDECK_AI_MODEL", "")),
 	}
 	if app.SessionTTLHours <= 0 {
 		app.SessionTTLHours = 168

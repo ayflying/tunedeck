@@ -1,0 +1,110 @@
+package service
+
+import (
+	"fmt"
+	"strings"
+)
+
+const (
+	defaultChunkTargetChars = 2800
+	maxChunksPerImport      = 300
+)
+
+// SourceChunk 表示切分后的单个可训练/可合成文本块，保留来源路径上下文。
+type SourceChunk struct {
+	Index      int    `json:"index"`
+	SourcePath string `json:"sourcePath"`
+	Kind       string `json:"kind"`
+	Content    string `json:"content"`
+}
+
+// buildSourceChunks 将采集文档按换行与空行边界切分为适合 PT 训练或 AI SFT 合成的片段。
+func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
+	if targetChars <= 400 {
+		targetChars = defaultChunkTargetChars
+	}
+	chunks := make([]SourceChunk, 0, len(docs))
+
+	for _, doc := range docs {
+		header := formatSourceHeader(doc)
+		bodyParts := splitByLinesWithBudget(doc.Content, targetChars)
+		for partIdx, part := range bodyParts {
+			if len(chunks) >= maxChunksPerImport {
+				return chunks
+			}
+			text := header + "\n" + part
+			if len(bodyParts) > 1 {
+				text = fmt.Sprintf("%s (part %d/%d)\n%s", header, partIdx+1, len(bodyParts), part)
+			}
+			chunks = append(chunks, SourceChunk{
+				Index:      len(chunks),
+				SourcePath: doc.Path,
+				Kind:       doc.Kind,
+				Content:    strings.TrimSpace(text),
+			})
+		}
+	}
+	return chunks
+}
+
+func formatSourceHeader(doc SourceDoc) string {
+	if doc.Kind == "code" {
+		return "// file: " + doc.Path
+	}
+	if doc.Kind == "web" {
+		return "# web: " + doc.Path
+	}
+	return "# file: " + doc.Path
+}
+
+func splitByLinesWithBudget(text string, budget int) []string {
+	if len([]rune(text)) <= budget {
+		return []string{text}
+	}
+
+	lines := strings.Split(text, "\n")
+	var (
+		parts   []string
+		cur     strings.Builder
+		curSize int
+	)
+
+	flush := func() {
+		s := strings.TrimSpace(cur.String())
+		if s != "" {
+			parts = append(parts, s)
+		}
+		cur.Reset()
+		curSize = 0
+	}
+
+	for _, line := range lines {
+		lineRunes := []rune(line)
+		// 单行超长（如压缩 JSON）按字符硬切，防止撑爆模型上下文。
+		if len(lineRunes) > budget {
+			if curSize > 0 {
+				flush()
+			}
+			for start := 0; start < len(lineRunes); start += budget {
+				end := start + budget
+				if end > len(lineRunes) {
+					end = len(lineRunes)
+				}
+				parts = append(parts, string(lineRunes[start:end]))
+			}
+			continue
+		}
+
+		if curSize > 0 && curSize+len(lineRunes)+1 > budget {
+			flush()
+		}
+		if curSize > 0 {
+			cur.WriteByte('\n')
+			curSize++
+		}
+		cur.WriteString(line)
+		curSize += len(lineRunes)
+	}
+	flush()
+	return parts
+}

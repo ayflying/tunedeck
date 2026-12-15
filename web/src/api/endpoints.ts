@@ -1,9 +1,13 @@
 import { getSavedToken, request } from './http'
 import type {
+  AIProviderView,
   ArtifactFile,
   BaseModel,
   DashboardData,
   Dataset,
+  IngestAnalysis,
+  IngestSourceType,
+  IngestTask,
   ModelDownloadTask,
   StartModelDownloadPayload,
   TrainHyperparams,
@@ -62,6 +66,79 @@ export const modelApi = {
     }),
 }
 
+export const aiApi = {
+  getConfig: () => request<{ config: AIProviderView }>('/ai/config'),
+  saveConfig: (payload: { baseUrl: string; apiKey: string; model: string }) =>
+    request<{ config: AIProviderView }>('/ai/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testConfig: (payload?: { baseUrl?: string; apiKey?: string; model?: string }) =>
+    request<{ ok: boolean; reply: string }>('/ai/test', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+}
+
+export interface AnalyzeIngestPayload {
+  name?: string
+  sourceType: IngestSourceType
+  instruction?: string
+  gitUrl?: string
+  gitBranch?: string
+  gitToken?: string
+  webUrls?: string
+  files?: File[]
+}
+
+export const ingestApi = {
+  analyze: (payload: AnalyzeIngestPayload) => {
+    const form = new FormData()
+    form.append('sourceType', payload.sourceType)
+    if (payload.name) form.append('name', payload.name)
+    if (payload.instruction) form.append('instruction', payload.instruction)
+    if (payload.gitUrl) form.append('gitUrl', payload.gitUrl)
+    if (payload.gitBranch) form.append('gitBranch', payload.gitBranch)
+    if (payload.gitToken) form.append('gitToken', payload.gitToken)
+    if (payload.webUrls) form.append('webUrls', payload.webUrls)
+    if (payload.files) {
+      for (const f of payload.files) {
+        form.append('files', f)
+      }
+    }
+    return request<{ analysis: IngestAnalysis }>('/datasets/ingest/analyze', {
+      method: 'POST',
+      body: form,
+    })
+  },
+  rePreview: (
+    sessionId: string,
+    payload: { stage: 'sft' | 'pt'; instruction: string; systemPrompt: string },
+  ) =>
+    request<{ analysis: IngestAnalysis }>(
+      `/datasets/ingest/${encodeURIComponent(sessionId)}/preview`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  startConvert: (
+    sessionId: string,
+    payload: { name: string; stage: 'sft' | 'pt'; instruction: string; systemPrompt: string },
+  ) =>
+    request<{ task: IngestTask }>(`/datasets/ingest/${encodeURIComponent(sessionId)}/convert`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listTasks: () => request<{ tasks: IngestTask[] }>('/datasets/ingest/tasks'),
+  getTask: (id: string) =>
+    request<{ task: IngestTask }>(`/datasets/ingest/tasks/${encodeURIComponent(id)}`),
+  cancelTask: (id: string) =>
+    request<{ ok: boolean }>(`/datasets/ingest/tasks/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+}
+
 export const datasetApi = {
   list: () => request<{ datasets: Dataset[] }>('/datasets'),
   upload: (name: string, file: File) => {
@@ -84,6 +161,7 @@ export interface CreateJobPayload {
   stage: string
   finetuningType: string
   template: string
+  resumeJobId?: string
   hyperparams: TrainHyperparams
 }
 

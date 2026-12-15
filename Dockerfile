@@ -28,7 +28,7 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/tunedeck-server .
 
 # 阶段 3：最小化运行镜像（单端口同时提供 API + 前端面板）
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata wget && rm -rf /var/cache/apk/*
+RUN apk add --no-cache ca-certificates git tzdata wget && rm -rf /var/cache/apk/*
 
 ENV TZ=Asia/Shanghai \
     TUNEDECK_STATIC_DIR=/app/web

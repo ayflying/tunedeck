@@ -23,7 +23,9 @@ const form = reactive({
   name: '',
   modelName: '',
   datasetId: '',
+  stage: 'sft' as 'sft' | 'pt',
   template: 'qwen3',
+  resumeJobId: '',
   loraRank: 16,
   loraAlpha: 32,
   loraDropout: 0.05,
@@ -51,6 +53,17 @@ const logPre = ref<HTMLElement | null>(null)
 let pollTimer: number | null = null
 
 const readyModels = computed(() => props.models.filter((m) => m.ready))
+
+// 仅列出同底座、已成功完成的历史任务，供两阶段接续微调（如 PT -> SFT）
+const resumableJobs = computed(() =>
+  props.jobs.filter((j) => j.status === 'succeeded' && j.modelName === form.modelName),
+)
+
+function syncStageWithDataset(datasetId: string) {
+  const ds = props.datasets.find((d) => d.id === datasetId)
+  if (!ds) return
+  form.stage = ds.format === 'text' ? 'pt' : 'sft'
+}
 
 watch(
   () => props.preselectedModel,
@@ -81,6 +94,7 @@ watch(
   (list) => {
     if (!form.datasetId && list.length > 0) {
       form.datasetId = list[0].id
+      syncStageWithDataset(list[0].id)
     }
   },
   { immediate: true },
@@ -121,6 +135,14 @@ function onModelSelect() {
   if (found) {
     form.template = found.recommendedTemplate
   }
+  // 切换底座模型时清空不匹配的接续任务
+  if (form.resumeJobId && !resumableJobs.value.some((j) => j.id === form.resumeJobId)) {
+    form.resumeJobId = ''
+  }
+}
+
+function onDatasetSelect() {
+  syncStageWithDataset(form.datasetId)
 }
 
 async function handleStart() {
@@ -140,9 +162,10 @@ async function handleStart() {
       name: form.name.trim(),
       modelName: form.modelName,
       datasetId: form.datasetId,
-      stage: 'sft',
+      stage: form.stage,
       finetuningType: 'lora',
       template: form.template,
+      resumeJobId: form.resumeJobId || undefined,
       hyperparams: {
         loraRank: Number(form.loraRank),
         loraAlpha: Number(form.loraAlpha),
@@ -238,7 +261,7 @@ onUnmounted(stopPolling)
     <section class="panel form-panel">
       <div class="panel-head">
         <h2>新建微调训练</h2>
-        <span class="badge badge-neutral">SFT · LoRA</span>
+        <span class="badge badge-neutral">{{ form.stage.toUpperCase() }} · LoRA</span>
       </div>
 
       <form class="form-body" @submit.prevent="handleStart">
@@ -268,32 +291,52 @@ onUnmounted(stopPolling)
             </select>
           </div>
           <div>
-            <label class="field-label" for="job-template">对话模板</label>
-            <select id="job-template" v-model="form.template" class="select">
-              <option value="qwen3">qwen3</option>
-              <option value="qwen">qwen</option>
-              <option value="llama3">llama3</option>
-              <option value="deepseek">deepseek</option>
-              <option value="mistral">mistral</option>
-              <option value="gemma">gemma</option>
-              <option value="default">default</option>
+            <label class="field-label" for="job-stage">训练模式</label>
+            <select id="job-stage" v-model="form.stage" class="select">
+              <option value="sft">SFT（指令对话微调）</option>
+              <option value="pt">PT（纯文本/源码增量预训练）</option>
             </select>
           </div>
         </div>
 
+        <div v-if="form.stage === 'sft'">
+          <label class="field-label" for="job-template">对话模板</label>
+          <select id="job-template" v-model="form.template" class="select">
+            <option value="qwen3">qwen3</option>
+            <option value="qwen">qwen</option>
+            <option value="llama3">llama3</option>
+            <option value="deepseek">deepseek</option>
+            <option value="mistral">mistral</option>
+            <option value="gemma">gemma</option>
+            <option value="default">default</option>
+          </select>
+        </div>
+
         <div>
           <div class="label-row">
-            <label class="field-label" for="job-dataset">训练数据集（仅本人数据）</label>
+            <label class="field-label" for="job-dataset">训练数据集（仅本人数据，选中自动匹配模式）</label>
             <button type="button" class="link-btn" @click="$emit('goDatasets')">
-              管理 / 导入数据集
+              AI 智能导入 / 管理
             </button>
           </div>
-          <select id="job-dataset" v-model="form.datasetId" class="select">
+          <select id="job-dataset" v-model="form.datasetId" class="select" @change="onDatasetSelect">
             <option value="" disabled>
               {{ datasets.length ? '请选择数据集' : '暂无数据集，请先上传或导入示例' }}
             </option>
             <option v-for="ds in datasets" :key="ds.id" :value="ds.id">
-              {{ ds.name }}（{{ ds.sampleCount }} 条 · {{ ds.format }}）
+              {{ ds.name }}（{{ ds.sampleCount }} 条 · {{ ds.format === 'text' ? 'PT' : 'SFT/' + ds.format }}）
+            </option>
+          </select>
+        </div>
+
+        <div v-if="resumableJobs.length > 0">
+          <label class="field-label" for="job-resume">
+            接续已有 LoRA 继续训（选填：如先 PT 后 SFT）
+          </label>
+          <select id="job-resume" v-model="form.resumeJobId" class="select">
+            <option value="">不接续（从原始底座重新微调）</option>
+            <option v-for="rj in resumableJobs" :key="rj.id" :value="rj.id">
+              接续：{{ rj.name }}（{{ rj.stage.toUpperCase() }} · {{ rj.datasetName }}）
             </option>
           </select>
         </div>

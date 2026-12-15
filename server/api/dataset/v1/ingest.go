@@ -1,0 +1,65 @@
+package v1
+
+import (
+	"github.com/gogf/gf/v2/frame/g"
+
+	"tunedeck/server/internal/service"
+)
+
+type AnalyzeIngestReq struct {
+	g.Meta      `path:"/datasets/ingest/analyze" method:"post" mime:"multipart/form-data" tags:"智能导入" summary:"上传文件/ZIP 或提交 Git/网页链接，由 AI 自动识别训练模式并试转预览"`
+	Name        string `json:"name" dc:"可选，数据集显示名称"`
+	SourceType  string `json:"sourceType" d:"files" dc:"来源类型：files / git / urls"`
+	Instruction string `json:"instruction" dc:"可选，用户自然语言说明（告诉 AI 想让模型学什么）"`
+	GitURL      string `json:"gitUrl" dc:"来源为 git 时的仓库 http/https 地址"`
+	GitBranch   string `json:"gitBranch" dc:"可选，Git 分支名"`
+	GitToken    string `json:"gitToken" dc:"可选，私有仓库访问令牌（不落盘）"`
+	WebURLs     string `json:"webUrls" dc:"来源为 urls 时的网页链接（每行一个）"`
+}
+
+type AnalyzeIngestRes struct {
+	Analysis *service.IngestAnalysisView `json:"analysis"`
+}
+
+type RePreviewIngestReq struct {
+	g.Meta       `path:"/datasets/ingest/{id}/preview" method:"post" tags:"智能导入" summary:"用户手动纠正训练模式或修改要求后，重新试转预览"`
+	ID           string `json:"id" in:"path" v:"required#缺少分析会话 ID"`
+	Stage        string `json:"stage" v:"required#请选择训练模式（sft 或 pt）"`
+	Instruction  string `json:"instruction"`
+	SystemPrompt string `json:"systemPrompt"`
+}
+
+type StartConvertIngestReq struct {
+	g.Meta       `path:"/datasets/ingest/{id}/convert" method:"post" tags:"智能导入" summary:"确认方案后启动后台异步全量转换并自动入库"`
+	ID           string `json:"id" in:"path" v:"required#缺少分析会话 ID"`
+	Name         string `json:"name"`
+	Stage        string `json:"stage"`
+	Instruction  string `json:"instruction"`
+	SystemPrompt string `json:"systemPrompt"`
+}
+
+type IngestTaskRes struct {
+	Task *service.IngestTaskSnapshot `json:"task"`
+}
+
+type ListIngestTasksReq struct {
+	g.Meta `path:"/datasets/ingest/tasks" method:"get" tags:"智能导入" summary:"查询当前用户的资料智能转换任务列表"`
+}
+
+type ListIngestTasksRes struct {
+	Tasks []service.IngestTaskSnapshot `json:"tasks"`
+}
+
+type GetIngestTaskReq struct {
+	g.Meta `path:"/datasets/ingest/tasks/{id}" method:"get" tags:"智能导入" summary:"查询单个资料智能转换任务进度与日志"`
+	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
+}
+
+type CancelIngestTaskReq struct {
+	g.Meta `path:"/datasets/ingest/tasks/{id}/cancel" method:"post" tags:"智能导入" summary:"取消进行中的资料智能转换任务"`
+	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
+}
+
+type CancelIngestTaskRes struct {
+	OK bool `json:"ok"`
+}

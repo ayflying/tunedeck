@@ -43,6 +43,7 @@ func (c *JobController) Create(ctx context.Context, req *jobv1.CreateJobReq) (*j
 		Stage:          req.Stage,
 		FinetuningType: req.FinetuningType,
 		Template:       req.Template,
+		ResumeJobID:    req.ResumeJobID,
 		Hyperparams:    req.Hyperparams,
 	})
 	if err != nil {

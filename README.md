@@ -10,6 +10,10 @@
   - **数据库层隔离**：数据集（`td_datasets`）与训练任务（`td_train_jobs`）强绑定 `user_id`，接口全程校验归属权。
   - **磁盘目录隔离**：用户数据集独立存放在 `/data/users/<user_id>/`，训练日志与 LoRA 权重存放在 `/output/users/<user_id>/jobs/<job_id>/`。
   - **公共底座只读共享**：自动扫描 `/models` 目录，不绑定特定模型（支持 Qwen3、Llama3、DeepSeek、Mistral 等 HuggingFace 权重）。
+- **AI 智能资料导入与 SFT/PT 双模式**：
+  - 支持上传源码文件 / `.zip` 压缩包 / Markdown / TXT / CSV / JSONL，或直接粘贴 **Git 仓库链接**、**网页链接** 自动抓取并过滤依赖与二进制噪音。
+  - 配置任意 OpenAI 兼容接口后，可结合用户自然语言说明自动识别推荐 `SFT（指令微调）` 或 `PT（增量预训练）`、试转 3 条样本预览并支持手动纠正后再全量后台生成。
+  - 训练工作台支持 `SFT` 与 `PT` 双模式，并支持基于同底座已有成功 LoRA 任务的**两阶段接续微调（如先 PT 灌源码再 SFT 对话）**。
 - **GoFrame v2 规范接口**：启动自动等待 PostgreSQL 就绪并幂等建表，自带 `/swagger` 接口文档，单端口同时托管 API 与前端页面。
 
 ## 架构概览

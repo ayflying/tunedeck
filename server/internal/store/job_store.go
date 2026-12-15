@@ -22,7 +22,7 @@ func NewJobStore() *JobStore {
 
 const jobSelectColumns = `id, user_id, name, model_name, model_path,
 COALESCE(dataset_id, '') AS dataset_id, dataset_name,
-stage, finetuning_type, template, hyperparams_json,
+stage, finetuning_type, template, COALESCE(resume_job_id, '') AS resume_job_id, hyperparams_json,
 status, progress, current_step, total_steps, current_loss,
 output_rel_dir, log_rel_path, error_message,
 started_at, finished_at, created_at, updated_at`
@@ -53,12 +53,12 @@ func (s *JobStore) Create(ctx context.Context, job *model.TrainJob) (*model.Trai
 		ctx,
 		`INSERT INTO td_train_jobs (
 			id, user_id, name, model_name, model_path,
-			dataset_id, dataset_name, stage, finetuning_type, template,
+			dataset_id, dataset_name, stage, finetuning_type, template, resume_job_id,
 			hyperparams_json, status, output_rel_dir, log_rel_path
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING `+jobSelectColumns,
 		job.ID, job.UserID, job.Name, job.ModelName, job.ModelPath,
-		datasetID, job.DatasetName, job.Stage, job.FinetuningType, job.Template,
+		datasetID, job.DatasetName, job.Stage, job.FinetuningType, job.Template, job.ResumeJobID,
 		string(hpBytes), job.Status, job.OutputRelDir, job.LogRelPath,
 	)
 	if err != nil {

@@ -40,10 +40,11 @@ type StartJobRequest struct {
 	DatasetFormat  string                 `json:"datasetFormat"`
 	OutputRelDir   string                 `json:"outputRelDir"`
 	LogRelPath     string                 `json:"logRelPath"`
-	Stage          string                 `json:"stage"`
-	FinetuningType string                 `json:"finetuningType"`
-	Template       string                 `json:"template"`
-	Hyperparams    model.TrainHyperparams `json:"hyperparams"`
+	Stage              string                 `json:"stage"`
+	FinetuningType     string                 `json:"finetuningType"`
+	Template           string                 `json:"template"`
+	ResumeOutputRelDir string                 `json:"resumeOutputRelDir,omitempty"`
+	Hyperparams        model.TrainHyperparams `json:"hyperparams"`
 }
 
 // JobStatusResp trainer 返回的单个任务实时进度快照。

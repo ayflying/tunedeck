@@ -72,6 +72,7 @@ type TrainJob struct {
 	Stage           string           `json:"stage"`
 	FinetuningType  string           `json:"finetuningType"`
 	Template        string           `json:"template"`
+	ResumeJobID     string           `json:"resumeJobId"`
 	HyperparamsJSON string           `json:"-"`
 	Hyperparams     TrainHyperparams `json:"hyperparams"`
 	Status          string           `json:"status"`

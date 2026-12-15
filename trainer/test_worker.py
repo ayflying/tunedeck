@@ -12,6 +12,11 @@ class TestTrainerJobRunner(unittest.TestCase):
         self.assertEqual(info["ds_1"]["formatting"], "sharegpt")
         self.assertEqual(info["ds_1"]["columns"]["messages"], "messages")
 
+    def test_build_dataset_info_text_pt(self) -> None:
+        info = build_dataset_info("ds_pt", "code.jsonl", "text")
+        self.assertEqual(info["ds_pt"]["file_name"], "code.jsonl")
+        self.assertEqual(info["ds_pt"]["columns"]["prompt"], "text")
+
     def test_render_train_yaml(self) -> None:
         payload = {
             "modelPath": "/models/qwen3-8b",
@@ -31,6 +36,26 @@ class TestTrainerJobRunner(unittest.TestCase):
         self.assertIn("lora_rank: 32", yaml_text)
         self.assertIn("quantization_bit: 4", yaml_text)
         self.assertIn('model_name_or_path: "/models/qwen3-8b"', yaml_text)
+        self.assertIn('template: "qwen3"', yaml_text)
+
+    def test_render_train_yaml_pt_and_resume_adapter(self) -> None:
+        payload = {
+            "modelPath": "/models/qwen3-8b",
+            "stage": "pt",
+            "finetuningType": "lora",
+            "template": "qwen3",
+            "hyperparams": {"quantizationBit": 4, "bf16": True},
+        }
+        yaml_text = render_train_yaml(
+            payload,
+            Path("/work/jobs/2/dataset"),
+            "ds_pt",
+            Path("/output/u1/j2"),
+            adapter_path=Path("/output/u1/j1"),
+        )
+        self.assertIn('stage: "pt"', yaml_text)
+        self.assertNotIn('template:', yaml_text)
+        self.assertIn('adapter_name_or_path:', yaml_text)
 
     def test_parse_progress_line(self) -> None:
         st = JobState(job_id="j1", status="running")

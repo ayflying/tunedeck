@@ -63,6 +63,13 @@ def resolve_llamafactory_cli() -> str | None:
 
 def build_dataset_info(dataset_name: str, file_name: str, fmt: str) -> dict[str, Any]:
     """根据数据集格式生成独立的 LLaMA-Factory dataset_info.json 映射。"""
+    if fmt == "text":
+        return {
+            dataset_name: {
+                "file_name": file_name,
+                "columns": {"prompt": "text"},
+            }
+        }
     if fmt == "messages":
         return {
             dataset_name: {
@@ -94,15 +101,24 @@ def build_dataset_info(dataset_name: str, file_name: str, fmt: str) -> dict[str,
     }
 
 
-def render_train_yaml(payload: dict[str, Any], dataset_dir: Path, dataset_name: str, output_dir: Path) -> str:
+def render_train_yaml(
+    payload: dict[str, Any],
+    dataset_dir: Path,
+    dataset_name: str,
+    output_dir: Path,
+    adapter_path: Path | None = None,
+) -> str:
     """生成可读的 LLaMA-Factory YAML 训练配置，不使用外部 PyYAML 依赖。"""
     hp = payload.get("hyperparams") or {}
     quant_bit = int(hp.get("quantizationBit", 4) or 0)
     bf16 = bool(hp.get("bf16", True))
+    stage = str(payload.get("stage") or "sft").strip().lower()
+    if stage not in ("sft", "pt"):
+        stage = "sft"
 
     lines = [
         f"model_name_or_path: {json.dumps(payload['modelPath'])}",
-        f"stage: {json.dumps(payload.get('stage') or 'sft')}",
+        f"stage: {json.dumps(stage)}",
         "do_train: true",
         f"finetuning_type: {json.dumps(payload.get('finetuningType') or 'lora')}",
         "lora_target: all",
@@ -111,7 +127,6 @@ def render_train_yaml(payload: dict[str, Any], dataset_dir: Path, dataset_name: 
         f"lora_dropout: {float(hp.get('loraDropout', 0.05))}",
         f"dataset_dir: {json.dumps(str(dataset_dir))}",
         f"dataset: {json.dumps(dataset_name)}",
-        f"template: {json.dumps(payload.get('template') or 'qwen3')}",
         f"cutoff_len: {int(hp.get('cutoffLen', 2048))}",
         "overwrite_cache: true",
         "preprocessing_num_workers: 4",
@@ -129,6 +144,12 @@ def render_train_yaml(payload: dict[str, Any], dataset_dir: Path, dataset_name: 
         f"bf16: {'true' if bf16 else 'false'}",
         f"fp16: {'false' if bf16 else 'true'}",
     ]
+    # PT 增量预训练直接按纯文本预测下一词，不需要对话模板；SFT 才附带对话模板。
+    if stage != "pt":
+        lines.append(f"template: {json.dumps(payload.get('template') or 'qwen3')}")
+    # 两阶段接续微调（例如先 PT 灌入代码知识，再基于该 LoRA 继续 SFT）
+    if adapter_path is not None:
+        lines.append(f"adapter_name_or_path: {json.dumps(str(adapter_path))}")
     if quant_bit in (4, 8):
         lines.append(f"quantization_bit: {quant_bit}")
         lines.append("quantization_method: bnb")
@@ -194,6 +215,12 @@ class JobManager:
 
         out_dir = _safe_resolve(self.output_dir, str(payload["outputRelDir"]))
         log_path = _safe_resolve(self.output_dir, str(payload["logRelPath"]))
+        adapter_path: Path | None = None
+        resume_rel = str(payload.get("resumeOutputRelDir") or "").strip()
+        if resume_rel:
+            adapter_path = _safe_resolve(self.output_dir, resume_rel)
+            if not (adapter_path / "adapter_config.json").is_file():
+                raise FileNotFoundError(f"接续微调来源目录缺少 adapter_config.json: {adapter_path}")
         job_work = self.work_dir / "jobs" / job_id
         ds_stage_dir = job_work / "dataset"
 
@@ -228,7 +255,7 @@ class JobManager:
                 encoding="utf-8",
             )
 
-            yaml_text = render_train_yaml(payload, ds_stage_dir, ds_key, out_dir)
+            yaml_text = render_train_yaml(payload, ds_stage_dir, ds_key, out_dir, adapter_path=adapter_path)
             cfg_path = job_work / "train.yaml"
             cfg_path.write_text(yaml_text, encoding="utf-8")
             # 同时备份一份配置到用户输出目录，便于后续复现实验。

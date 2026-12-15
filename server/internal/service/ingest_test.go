@@ -1,0 +1,209 @@
+package service
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gogf/gf/v2/errors/gcode"
+	"github.com/gogf/gf/v2/errors/gerror"
+
+	"tunedeck/server/internal/config"
+	"tunedeck/server/internal/consts"
+	"tunedeck/server/internal/model"
+)
+
+type memSettingsKV struct {
+	data map[string]string
+}
+
+func (m *memSettingsKV) Get(_ context.Context, key string) (string, bool, error) {
+	v, ok := m.data[key]
+	return v, ok, nil
+}
+
+func (m *memSettingsKV) Set(_ context.Context, key, value string) error {
+	m.data[key] = value
+	return nil
+}
+
+func TestAIServiceConfigAndChatJSON(t *testing.T) {
+	var seenAuth string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{
+					"message": map[string]any{
+						"content": "```json\n{\"stage\":\"sft\",\"reason\":\"适合指令微调\"}\n```",
+					},
+				},
+			},
+		})
+	}))
+	defer mockLLM.Close()
+
+	kv := &memSettingsKV{data: map[string]string{}}
+	aiSvc := NewAIService(&config.AppConfig{}, kv)
+
+	normalUser := &model.User{ID: 2, Role: consts.RoleUser}
+	adminUser := &model.User{ID: 1, Role: consts.RoleAdmin}
+
+	if _, err := aiSvc.SaveConfig(context.Background(), normalUser, AIProviderConfig{
+		BaseURL: mockLLM.URL,
+		APIKey:  "sk-test-12345678",
+		Model:   "deepseek-chat",
+	}); gerror.Code(err) != gcode.CodeSecurityReason {
+		t.Fatalf("普通用户保存 AI 配置应被拒绝，实际: %v", err)
+	}
+
+	view, err := aiSvc.SaveConfig(context.Background(), adminUser, AIProviderConfig{
+		BaseURL: mockLLM.URL,
+		APIKey:  "sk-test-12345678",
+		Model:   "deepseek-chat",
+	})
+	if err != nil || !view.Configured || !view.HasAPIKey || strings.Contains(view.MaskedKey, "12345678") {
+		t.Fatalf("保存 AI 配置视图异常: view=%+v err=%v", view, err)
+	}
+
+	// 二次保存留空 APIKey 应自动沿用旧密钥
+	view2, err := aiSvc.SaveConfig(context.Background(), adminUser, AIProviderConfig{
+		BaseURL: mockLLM.URL,
+		APIKey:  "",
+		Model:   "qwen-plus",
+	})
+	if err != nil || !view2.HasAPIKey || view2.Model != "qwen-plus" {
+		t.Fatalf("留空 APIKey 未保留原密钥: view=%+v err=%v", view2, err)
+	}
+
+	var parsed struct {
+		Stage  string `json:"stage"`
+		Reason string `json:"reason"`
+	}
+	if err = aiSvc.ChatJSON(context.Background(), []ChatMessage{{Role: "user", Content: "hi"}}, &parsed, 0.2, 200); err != nil {
+		t.Fatalf("ChatJSON 解析失败: %v", err)
+	}
+	if parsed.Stage != "sft" || seenAuth != "Bearer sk-test-12345678" {
+		t.Fatalf("AI 调用结果或鉴权头异常: parsed=%+v auth=%s", parsed, seenAuth)
+	}
+}
+
+func TestCollectFromZipAndFilterNoise(t *testing.T) {
+	var zbuf bytes.Buffer
+	zw := zip.NewWriter(&zbuf)
+	addFile := func(name string, body []byte) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addFile("demo/main.go", []byte("package main\nfunc main() { println(\"hi\") }\n"))
+	addFile("demo/node_modules/pkg/index.js", []byte("console.log('ignored')"))
+	addFile("demo/go.sum", []byte("github.com/foo v1.0.0 h1:abc"))
+	addFile("demo/logo.png", []byte{0x89, 0x50, 0x4E, 0x47, 0x00, 0x01})
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := collectFromUploads([]UploadedSourceFile{
+		{Filename: "demo.zip", Content: zbuf.Bytes()},
+	})
+	if err != nil {
+		t.Fatalf("解压采集失败: %v", err)
+	}
+	if summary.TotalFiles != 1 || summary.Docs[0].Path != "demo/main.go" || summary.SkippedFiles < 3 {
+		t.Fatalf("ZIP 过滤结果不符合预期: total=%d skipped=%d docs=%+v", summary.TotalFiles, summary.SkippedFiles, summary.Docs)
+	}
+}
+
+func TestCollectFromWebURLs(t *testing.T) {
+	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>TuneDeck 指南</title><style>body{color:red}</style></head>
+		<body><nav>导航栏噪音</nav><main><h1>快速上手</h1><p>上传代码压缩包即可开始微调。</p></main><script>alert(1)</script></body></html>`))
+	}))
+	defer webSrv.Close()
+
+	summary, err := collectFromWebURLs(context.Background(), []string{webSrv.URL}, webSrv.Client())
+	if err != nil {
+		t.Fatalf("网页抓取失败: %v", err)
+	}
+	text := summary.Docs[0].Content
+	if !strings.Contains(text, "TuneDeck 指南") || !strings.Contains(text, "上传代码压缩包即可开始微调") {
+		t.Fatalf("正文提取不完整: %s", text)
+	}
+	if strings.Contains(text, "alert(1)") || strings.Contains(text, "导航栏噪音") {
+		t.Fatalf("未过滤 script/nav 噪音: %s", text)
+	}
+
+	if _, err = collectFromWebURLs(context.Background(), []string{"http://169.254.169.254/latest/meta-data"}, webSrv.Client()); err == nil {
+		t.Fatalf("云元数据地址应当被拦截")
+	}
+}
+
+func TestIngestAnalyzeAndManualSwitchToPT(t *testing.T) {
+	callIdx := 0
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		callIdx++
+		content := `{"stage":"sft","reason":"用户希望按团队规范写 GoFrame 代码，推荐 SFT。","systemPrompt":"你是 GoFrame 资深架构师。"}`
+		if callIdx >= 2 {
+			content = `[{"messages":[{"role":"system","content":"你是 GoFrame 资深架构师。"},{"role":"user","content":"如何写一个健康检查接口？"},{"role":"assistant","content":"func Health() string { return \"ok\" }"}]}]`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": content}},
+			},
+		})
+	}))
+	defer mockLLM.Close()
+
+	aiSvc := NewAIService(&config.AppConfig{
+		AIBaseURL: mockLLM.URL,
+		AIModel:   "mock-model",
+	}, nil)
+	ingestSvc := NewIngestService(nil, aiSvc)
+
+	analysis, err := ingestSvc.Analyze(context.Background(), 10, AnalyzeIngestInput{
+		Name:        "后端源码集",
+		SourceType:  "files",
+		Instruction: "希望模型学会按我们的 GoFrame 规范写接口",
+		Files: []UploadedSourceFile{
+			{Filename: "health.go", Content: []byte("package ctrl\nfunc Health() string { return \"ok\" }\n")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AI 智能分析失败: %v", err)
+	}
+	if analysis.RecommendedStage != "sft" || !analysis.AIUsed || len(analysis.PreviewSamples) != 1 {
+		t.Fatalf("AI 分析预览不符合预期: %+v", analysis)
+	}
+
+	// 用户手动纠正为 PT 模式，重新试转预览应直接返回 text 格式样本
+	ptView, err := ingestSvc.RePreview(context.Background(), 10, analysis.SessionID, RePreviewInput{
+		Stage: "pt",
+	})
+	if err != nil {
+		t.Fatalf("手动切换 PT 预览失败: %v", err)
+	}
+	if ptView.RecommendedStage != "pt" || len(ptView.PreviewSamples) == 0 || !strings.Contains(string(ptView.PreviewSamples[0]), `"text"`) {
+		t.Fatalf("PT 预览结果异常: %+v", ptView)
+	}
+
+	// 验证 parseAndNormalizeJSONL 能直接识别 text 格式
+	_, fmtName, count, _, err := parseAndNormalizeJSONL([]byte("{\"text\":\"// file: a.go\\npackage main\"}\n"))
+	if err != nil || fmtName != "text" || count != 1 {
+		t.Fatalf("text 格式解析失败: err=%v fmt=%s count=%d", err, fmtName, count)
+	}
+}

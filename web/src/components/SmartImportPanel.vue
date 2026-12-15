@@ -1,0 +1,849 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { ingestApi } from '@/api/endpoints'
+import { formatTime } from '@/api/http'
+import type { IngestAnalysis, IngestSourceType, IngestTask } from '@/types/api'
+
+const emit = defineEmits<{
+  imported: []
+}>()
+
+const sourceType = ref<IngestSourceType>('files')
+const form = reactive({
+  name: '',
+  instruction: '',
+  gitUrl: '',
+  gitBranch: '',
+  gitToken: '',
+  webUrls: '',
+})
+const selectedFiles = ref<File[]>([])
+
+const analyzing = ref(false)
+const previewing = ref(false)
+const converting = ref(false)
+const errorMsg = ref('')
+
+// 当前 AI 分析与试转预览结果（支持用户手动纠正）
+const analysis = ref<IngestAnalysis | null>(null)
+const editStage = ref<'sft' | 'pt'>('sft')
+const editName = ref('')
+const editInstruction = ref('')
+const editSystemPrompt = ref('')
+
+// 后台转换任务列表
+const tasks = ref<IngestTask[]>([])
+const expandedLogTaskId = ref('')
+const activeIdsBefore = new Set<string>()
+let pollTimer: number | null = null
+
+const hasRunningTask = computed(() => tasks.value.some((t) => t.status === 'running'))
+
+function onFilesChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  selectedFiles.value = input.files ? Array.from(input.files) : []
+  if (selectedFiles.value.length > 0 && !form.name) {
+    form.name = selectedFiles.value[0].name.replace(/\.(zip|jsonl|json|md|txt|csv)$/i, '')
+  }
+}
+
+async function handleAnalyze() {
+  errorMsg.value = ''
+  if (sourceType.value === 'files' && selectedFiles.value.length === 0) {
+    errorMsg.value = '请先选择源码文件、文档或 .zip 压缩包'
+    return
+  }
+  if (sourceType.value === 'git' && !form.gitUrl.trim()) {
+    errorMsg.value = '请填写 Git 仓库的 http:// 或 https:// 链接'
+    return
+  }
+  if (sourceType.value === 'urls' && !form.webUrls.trim()) {
+    errorMsg.value = '请至少填写一个网页链接'
+    return
+  }
+
+  analyzing.value = true
+  try {
+    const res = await ingestApi.analyze({
+      name: form.name.trim(),
+      sourceType: sourceType.value,
+      instruction: form.instruction.trim(),
+      gitUrl: form.gitUrl.trim(),
+      gitBranch: form.gitBranch.trim(),
+      gitToken: form.gitToken.trim(),
+      webUrls: form.webUrls.trim(),
+      files: sourceType.value === 'files' ? selectedFiles.value : undefined,
+    })
+    applyAnalysis(res.analysis)
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '采集与智能分析失败'
+  } finally {
+    analyzing.value = false
+  }
+}
+
+function applyAnalysis(data: IngestAnalysis) {
+  analysis.value = data
+  editStage.value = data.recommendedStage === 'pt' ? 'pt' : 'sft'
+  editName.value = data.name
+  editInstruction.value = data.instruction
+  editSystemPrompt.value = data.systemPrompt
+}
+
+async function handleRePreview(targetStage?: 'sft' | 'pt') {
+  if (!analysis.value) return
+  if (targetStage) {
+    editStage.value = targetStage
+  }
+  errorMsg.value = ''
+  previewing.value = true
+  try {
+    const res = await ingestApi.rePreview(analysis.value.sessionId, {
+      stage: editStage.value,
+      instruction: editInstruction.value.trim(),
+      systemPrompt: editSystemPrompt.value.trim(),
+    })
+    applyAnalysis(res.analysis)
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '重新试转预览失败'
+  } finally {
+    previewing.value = false
+  }
+}
+
+async function handleStartConvert() {
+  if (!analysis.value) return
+  errorMsg.value = ''
+  converting.value = true
+  try {
+    const res = await ingestApi.startConvert(analysis.value.sessionId, {
+      name: editName.value.trim() || analysis.value.name,
+      stage: editStage.value,
+      instruction: editInstruction.value.trim(),
+      systemPrompt: editSystemPrompt.value.trim(),
+    })
+    activeIdsBefore.add(res.task.id)
+    expandedLogTaskId.value = res.task.id
+    analysis.value = null
+    form.gitToken = ''
+    await fetchTasks()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '启动全量转换失败'
+  } finally {
+    converting.value = false
+  }
+}
+
+async function handleCancelTask(taskId: string) {
+  try {
+    await ingestApi.cancelTask(taskId)
+    await fetchTasks()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '取消任务失败'
+  }
+}
+
+async function fetchTasks() {
+  try {
+    const res = await ingestApi.listTasks()
+    const list = res.tasks || []
+    let newlySucceeded = false
+    for (const t of list) {
+      if (t.status === 'succeeded' && activeIdsBefore.has(t.id)) {
+        newlySucceeded = true
+      }
+    }
+    activeIdsBefore.clear()
+    for (const t of list) {
+      if (t.status === 'running') {
+        activeIdsBefore.add(t.id)
+      }
+    }
+    tasks.value = list
+    if (newlySucceeded) {
+      emit('imported')
+    }
+    syncPolling()
+  } catch {
+    // 忽略单次轮询波动
+  }
+}
+
+function syncPolling() {
+  if (hasRunningTask.value && pollTimer === null) {
+    pollTimer = window.setInterval(() => {
+      void fetchTasks()
+    }, 2000)
+  } else if (!hasRunningTask.value && pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function taskStatusLabel(status: IngestTask['status']): string {
+  switch (status) {
+    case 'running':
+      return '转换中'
+    case 'succeeded':
+      return '已入库'
+    case 'failed':
+      return '失败'
+    case 'cancelled':
+      return '已取消'
+    default:
+      return status
+  }
+}
+
+function taskStatusClass(status: IngestTask['status']): string {
+  switch (status) {
+    case 'running':
+      return 'badge-running'
+    case 'succeeded':
+      return 'badge-succeeded'
+    case 'failed':
+      return 'badge-failed'
+    default:
+      return 'badge-neutral'
+  }
+}
+
+onMounted(() => {
+  void fetchTasks()
+})
+
+onUnmounted(() => {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+})
+</script>
+
+<template>
+  <section class="panel smart-box">
+    <div class="section-head">
+      <div>
+        <h2>AI 智能资料导入与格式化</h2>
+        <p class="desc">
+          直接上传源码/文档/ZIP，或粘贴 Git 仓库、网页链接，再说一句你的训练目标：AI 自动识别分类为
+          <code>SFT（指令对话）</code> 或 <code>PT（增量预训练）</code> 并先试转 3 条供你核对或纠正。
+        </p>
+      </div>
+      <div class="source-tabs">
+        <button
+          type="button"
+          class="tab-btn"
+          :class="{ active: sourceType === 'files' }"
+          @click="sourceType = 'files'; errorMsg = ''"
+        >
+          文件 / 代码 ZIP
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          :class="{ active: sourceType === 'git' }"
+          @click="sourceType = 'git'; errorMsg = ''"
+        >
+          Git 仓库链接
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          :class="{ active: sourceType === 'urls' }"
+          @click="sourceType = 'urls'; errorMsg = ''"
+        >
+          网页内容链接
+        </button>
+      </div>
+    </div>
+
+    <form class="ingest-form" @submit.prevent="handleAnalyze">
+      <div v-if="sourceType === 'files'" class="grid-2">
+        <div>
+          <label class="field-label" for="ing-files">选择源码、文档或 .zip 压缩包（支持多选）</label>
+          <input
+            id="ing-files"
+            class="input file-input"
+            type="file"
+            multiple
+            accept=".zip,.go,.py,.ts,.tsx,.js,.jsx,.vue,.java,.rs,.c,.cpp,.h,.cs,.php,.rb,.sql,.sh,.md,.txt,.csv,.json,.jsonl,.yaml,.yml,.html"
+            @change="onFilesChange"
+          />
+          <div v-if="selectedFiles.length > 0" class="hint mono">
+            已选 {{ selectedFiles.length }} 个文件：{{ selectedFiles.slice(0, 3).map((f) => f.name).join('、')
+            }}{{ selectedFiles.length > 3 ? '…' : '' }}
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="ing-name-files">数据集名称（选填）</label>
+          <input
+            id="ing-name-files"
+            v-model="form.name"
+            class="input"
+            placeholder="留空自动按文件名命名"
+          />
+        </div>
+      </div>
+
+      <div v-else-if="sourceType === 'git'" class="grid-3">
+        <div>
+          <label class="field-label" for="ing-git-url">Git 仓库地址（http / https）</label>
+          <input
+            id="ing-git-url"
+            v-model="form.gitUrl"
+            class="input mono"
+            placeholder="例如 https://github.com/org/repo.git"
+          />
+        </div>
+        <div>
+          <label class="field-label" for="ing-git-branch">分支（选填）</label>
+          <input
+            id="ing-git-branch"
+            v-model="form.gitBranch"
+            class="input mono"
+            placeholder="留空拉取默认分支"
+          />
+        </div>
+        <div>
+          <label class="field-label" for="ing-git-token">私有仓库令牌（选填，不落盘）</label>
+          <input
+            id="ing-git-token"
+            v-model="form.gitToken"
+            class="input mono"
+            type="password"
+            autocomplete="off"
+            placeholder="公开仓库留空即可"
+          />
+        </div>
+      </div>
+
+      <div v-else class="grid-url">
+        <div>
+          <label class="field-label" for="ing-urls">网页链接（每行一个，最多 30 个，支持技术文档/博客/纯文本）</label>
+          <textarea
+            id="ing-urls"
+            v-model="form.webUrls"
+            class="textarea mono"
+            rows="3"
+            placeholder="https://example.com/docs/intro&#10;https://example.com/docs/api"
+          />
+        </div>
+        <div>
+          <label class="field-label" for="ing-name-url">数据集名称（选填）</label>
+          <input
+            id="ing-name-url"
+            v-model="form.name"
+            class="input"
+            placeholder="例如：内部接口文档集"
+          />
+        </div>
+      </div>
+
+      <div>
+        <label class="field-label" for="ing-inst">
+          告诉 AI 你想怎么处理这些资料（选填，支持自然语言）
+        </label>
+        <textarea
+          id="ing-inst"
+          v-model="form.instruction"
+          class="textarea"
+          rows="2"
+          placeholder="例如：这是我们团队的 GoFrame 后端源码，想让模型学会按这套目录分层和错误处理规范写新接口；或者：直接原样切块做代码增量预训练。"
+        />
+      </div>
+
+      <div class="form-footer">
+        <span class="hint">
+          自动过滤 <code>node_modules</code> / <code>.git</code> / 锁文件 / 二进制文件；先预览 3 条再全量转换，避免误消耗 Token。
+        </span>
+        <button type="submit" class="btn btn-primary" :disabled="analyzing">
+          {{ analyzing ? '正在采集并由 AI 分析…' : '采集并由 AI 智能分析' }}
+        </button>
+      </div>
+    </form>
+
+    <div v-if="errorMsg" class="alert-err" style="margin-top: 12px">{{ errorMsg }}</div>
+
+    <!-- AI 分类推荐 + 手动纠正 + 试转预览确认区 -->
+    <div v-if="analysis" class="review-box">
+      <div class="review-head">
+        <div>
+          <h3>AI 分析结果与人工核对</h3>
+          <div class="stats-row mono">
+            <span>来源：{{ analysis.sourceLabel }}</span>
+            <span>有效文件：{{ analysis.totalFiles }}（已过滤噪音 {{ analysis.skippedFiles }}）</span>
+            <span>总字符：{{ analysis.totalChars.toLocaleString() }}</span>
+            <span>切分块数：{{ analysis.totalChunks }}</span>
+            <span>预计样本：约 {{ analysis.estimatedSamples }} 条</span>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm" @click="analysis = null">关闭预览</button>
+      </div>
+
+      <div class="reason-banner">
+        <span class="badge" :class="analysis.recommendedStage === 'sft' ? 'badge-succeeded' : 'badge-running'">
+          {{ analysis.aiUsed ? 'AI 推荐' : '规则推荐' }}：{{
+            analysis.recommendedStage === 'sft' ? 'SFT（指令对话微调）' : 'PT（增量预训练）'
+          }}
+        </span>
+        <span class="reason-text">{{ analysis.reason }}</span>
+      </div>
+
+      <div class="mode-switch">
+        <button
+          type="button"
+          class="mode-card"
+          :class="{ selected: editStage === 'sft' }"
+          :disabled="previewing"
+          @click="handleRePreview('sft')"
+        >
+          <div class="mode-title">SFT · 指令对话微调（messages）</div>
+          <div class="mode-desc">由 AI 按你的要求转为问答/写代码任务对，适合让模型听懂需求按规范输出</div>
+        </button>
+        <button
+          type="button"
+          class="mode-card"
+          :class="{ selected: editStage === 'pt' }"
+          :disabled="previewing"
+          @click="handleRePreview('pt')"
+        >
+          <div class="mode-title">PT · 纯文本/源码增量预训练（text）</div>
+          <div class="mode-desc">零 Token 成本、秒级原样切块保留文件路径，适合大代码库先灌知识再接续 SFT</div>
+        </button>
+      </div>
+
+      <div class="edit-grid">
+        <div>
+          <label class="field-label" for="rev-name">入库数据集名称</label>
+          <input id="rev-name" v-model="editName" class="input" />
+        </div>
+        <div v-if="editStage === 'sft'">
+          <label class="field-label" for="rev-sys">系统角色提示词（System Prompt，可修改）</label>
+          <input id="rev-sys" v-model="editSystemPrompt" class="input" />
+        </div>
+      </div>
+
+      <div v-if="editStage === 'sft'" class="repreview-row">
+        <input
+          v-model="editInstruction"
+          class="input"
+          placeholder="想调整生成风格？改一句说明再点重新试转预览"
+        />
+        <button type="button" class="btn btn-sm" :disabled="previewing" @click="handleRePreview()">
+          {{ previewing ? '试转中…' : '重新试转 3 条预览' }}
+        </button>
+      </div>
+
+      <div v-if="analysis.previewWarning" class="alert-err">{{ analysis.previewWarning }}</div>
+
+      <div class="preview-wrap">
+        <div class="preview-title">
+          试转样本预览（前 {{ analysis.previewSamples.length }} 条 · 目标格式
+          <code>{{ editStage === 'pt' ? 'text' : 'messages' }}</code>）
+        </div>
+        <pre class="preview-code mono">{{
+          analysis.previewSamples.length > 0
+            ? JSON.stringify(analysis.previewSamples, null, 2)
+            : '暂无预览样本'
+        }}</pre>
+      </div>
+
+      <div class="confirm-bar">
+        <span class="hint">
+          确认模式和预览样本符合预期后点击生成；后台异步处理期间可继续浏览其他页面。
+        </span>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="converting || previewing"
+          @click="handleStartConvert"
+        >
+          {{
+            converting
+              ? '正在启动…'
+              : `确认采用 ${editStage.toUpperCase()} 模式，全量生成数据集`
+          }}
+        </button>
+      </div>
+    </div>
+
+    <!-- 后台转换任务进度 -->
+    <div v-if="tasks.length > 0" class="tasks-box">
+      <div class="tasks-head">
+        <h3>智能转换任务</h3>
+        <span class="hint">完成后会自动出现在下方「我的数据集」列表中</span>
+      </div>
+      <div class="task-list">
+        <div v-for="t in tasks" :key="t.id" class="task-item">
+          <div class="task-main">
+            <div class="task-top">
+              <strong>{{ t.name }}</strong>
+              <span class="badge" :class="taskStatusClass(t.status)">{{ taskStatusLabel(t.status) }}</span>
+              <span class="badge badge-neutral mono">{{ t.stage.toUpperCase() }} · {{ t.format }}</span>
+              <span class="hint mono">
+                切片 {{ t.processedChunks }}/{{ t.totalChunks }} · 已生成 {{ t.generatedSamples }} 条 ·
+                {{ formatTime(t.createdAt) }}
+              </span>
+            </div>
+            <div v-if="t.status === 'running'" class="progress-track">
+              <div class="progress-fill" :style="{ width: `${Math.max(4, Math.min(100, t.progress))}%` }" />
+            </div>
+            <div v-if="t.errorMessage" class="task-err">{{ t.errorMessage }}</div>
+            <pre v-if="expandedLogTaskId === t.id && t.logs.length > 0" class="task-log mono">{{
+              t.logs.join('\n')
+            }}</pre>
+          </div>
+          <div class="task-actions">
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="expandedLogTaskId = expandedLogTaskId === t.id ? '' : t.id"
+            >
+              {{ expandedLogTaskId === t.id ? '收起日志' : '日志' }}
+            </button>
+            <button
+              v-if="t.status === 'running'"
+              type="button"
+              class="btn btn-danger btn-sm"
+              @click="handleCancelTask(t.id)"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.smart-box {
+  padding: 20px;
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.desc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.source-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-recessed);
+  gap: 3px;
+}
+
+.tab-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.tab-btn.active {
+  background: var(--bg-surface);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.ingest-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 12px;
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: 1.6fr 0.8fr 1fr;
+  gap: 10px;
+}
+
+.grid-url {
+  display: grid;
+  grid-template-columns: 1.8fr 1fr;
+  gap: 12px;
+}
+
+.file-input {
+  padding-top: 6px;
+}
+
+.textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  resize: vertical;
+  outline: none;
+}
+
+.textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hint {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  margin-top: 4px;
+}
+
+.review-box {
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.review-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.review-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.reason-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
+}
+
+.reason-text {
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.mode-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mode-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mode-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  margin-bottom: 4px;
+}
+
+.mode-desc {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.edit-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr;
+  gap: 10px;
+}
+
+.repreview-row {
+  display: flex;
+  gap: 8px;
+}
+
+.preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.preview-code {
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-console);
+  color: var(--ink-console);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tasks-box {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.tasks-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.tasks-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.task-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.task-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.progress-track {
+  height: 5px;
+  max-width: 420px;
+  border-radius: 999px;
+  background: var(--bg-recessed);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.task-err {
+  font-size: 12.5px;
+  color: var(--signal-err);
+}
+
+.task-log {
+  margin: 4px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-console);
+  color: var(--ink-console);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.task-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 860px) {
+  .grid-2,
+  .grid-3,
+  .grid-url,
+  .mode-switch,
+  .edit-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
