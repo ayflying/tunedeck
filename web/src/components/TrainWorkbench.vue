@@ -155,6 +155,11 @@ async function handleStart() {
     errorMsg.value = '请先选择训练数据集'
     return
   }
+  const lr = Number(form.learningRate)
+  if (!Number.isFinite(lr) || lr <= 0 || lr > 0.1) {
+    errorMsg.value = '学习率需大于 0 且不超过 0.1（例如 0.0001 或 5e-5）'
+    return
+  }
 
   submitting.value = true
   try {
@@ -349,9 +354,9 @@ onUnmounted(stopPolling)
               v-model.number="form.numTrainEpochs"
               class="input mono"
               type="number"
-              min="1"
+              min="0.1"
               max="50"
-              step="1"
+              step="any"
             />
           </div>
           <div>
@@ -361,9 +366,10 @@ onUnmounted(stopPolling)
               v-model.number="form.learningRate"
               class="input mono"
               type="number"
-              min="0.000001"
-              max="0.01"
-              step="0.00001"
+              min="0.0000001"
+              max="0.1"
+              step="any"
+              placeholder="例如 0.0001 或 5e-5"
             />
           </div>
         </div>
@@ -404,7 +410,7 @@ onUnmounted(stopPolling)
             </div>
             <div>
               <label class="field-label" for="hp-cutoff">最大长度（Cutoff）</label>
-              <input id="hp-cutoff" v-model.number="form.cutoffLen" class="input mono" type="number" min="256" max="16384" step="256" />
+              <input id="hp-cutoff" v-model.number="form.cutoffLen" class="input mono" type="number" min="128" max="32768" step="1" />
             </div>
             <div>
               <label class="field-label" for="hp-bs">单卡批大小</label>
