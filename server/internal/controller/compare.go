@@ -46,6 +46,8 @@ func (c *CompareController) Run(ctx context.Context, req *comparev1.CompareRunRe
 		JobID:          req.JobID,
 		Prompt:         req.Prompt,
 		SystemPrompt:   req.SystemPrompt,
+		BaseHistory:    req.BaseHistory,
+		TunedHistory:   req.TunedHistory,
 		Mode:           req.Mode,
 		MaxNewTokens:   req.MaxNewTokens,
 		Temperature:    req.Temperature,

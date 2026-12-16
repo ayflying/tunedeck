@@ -1,6 +1,10 @@
 package service
 
-import "testing"
+import (
+	"testing"
+
+	"tunedeck/server/internal/trainerclient"
+)
 
 func TestNormalizeCompareParams(t *testing.T) {
 	// 默认参数应回退到安全合理的推理配置
@@ -34,5 +38,21 @@ func TestNormalizeCompareParams(t *testing.T) {
 	}
 	if custom.repeatPenalty != 1.0 {
 		t.Fatalf("期望 repeatPenalty 下限裁剪为 1.0，实际=%v", custom.repeatPenalty)
+	}
+}
+
+func TestSanitizeCompareHistory(t *testing.T) {
+	raw := []trainerclient.CompareMessage{
+		{Role: "system", Content: "should drop"},
+		{Role: "user", Content: "  第一句  "},
+		{Role: "assistant", Content: ""},
+		{Role: "ASSISTANT", Content: "第一轮回复"},
+	}
+	got := sanitizeCompareHistory(raw)
+	if len(got) != 2 {
+		t.Fatalf("期望清洗后保留 2 条，实际=%d", len(got))
+	}
+	if got[0].Role != "user" || got[0].Content != "第一句" || got[1].Role != "assistant" || got[1].Content != "第一轮回复" {
+		t.Fatalf("清洗内容异常: %+v", got)
 	}
 }

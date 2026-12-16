@@ -25,11 +25,13 @@ type CompareStatusView struct {
 	Owned       bool
 }
 
-// CompareRunInput 表示前端发起一次微调效果对比的业务参数。
+// CompareRunInput 表示前端发起一次单轮或多轮长对话对比的业务参数。
 type CompareRunInput struct {
 	JobID          string
 	Prompt         string
 	SystemPrompt   string
+	BaseHistory    []trainerclient.CompareMessage
+	TunedHistory   []trainerclient.CompareMessage
 	Mode           string
 	MaxNewTokens   int
 	Temperature    *float64
@@ -111,17 +113,20 @@ func (s *CompareService) Run(ctx context.Context, userID int64, in CompareRunInp
 
 	norm := normalizeCompareParams(in)
 	resp, err := s.trainer.CompareRun(ctx, trainerclient.CompareRunRequest{
-		JobID:          job.ID,
-		ModelPath:      job.ModelPath,
-		AdapterRelDir:  job.OutputRelDir,
-		Prompt:         prompt,
-		SystemPrompt:   strings.TrimSpace(in.SystemPrompt),
-		Mode:           norm.mode,
-		MaxNewTokens:   norm.maxNewTokens,
-		Temperature:    norm.temperature,
-		TopP:           norm.topP,
-		RepeatPenalty:  norm.repeatPenalty,
-		EnableThinking: in.EnableThinking,
+		JobID:            job.ID,
+		ModelPath:        job.ModelPath,
+		AdapterRelDir:    job.OutputRelDir,
+		Prompt:           prompt,
+		SystemPrompt:     strings.TrimSpace(in.SystemPrompt),
+		BaseHistory:      sanitizeCompareHistory(in.BaseHistory),
+		TunedHistory:     sanitizeCompareHistory(in.TunedHistory),
+		Mode:             norm.mode,
+		MaxNewTokens:     norm.maxNewTokens,
+		MaxContextTokens: 12288,
+		Temperature:      norm.temperature,
+		TopP:             norm.topP,
+		RepeatPenalty:    norm.repeatPenalty,
+		EnableThinking:   in.EnableThinking,
 	})
 	if err != nil {
 		return nil, err
@@ -211,4 +216,28 @@ func normalizeCompareParams(in CompareRunInput) normalizedCompareParams {
 		topP:          topP,
 		repeatPenalty: repeatPenalty,
 	}
+}
+
+// sanitizeCompareHistory 过滤非法角色与空消息，并截取最近 40 条消息（约 20 轮对话）防止超大请求体。
+func sanitizeCompareHistory(in []trainerclient.CompareMessage) []trainerclient.CompareMessage {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]trainerclient.CompareMessage, 0, len(in))
+	for _, msg := range in {
+		role := strings.ToLower(strings.TrimSpace(msg.Role))
+		content := strings.TrimSpace(msg.Content)
+		if (role != "user" && role != "assistant") || content == "" {
+			continue
+		}
+		out = append(out, trainerclient.CompareMessage{
+			Role:    role,
+			Content: content,
+		})
+	}
+	const maxMessages = 40
+	if len(out) > maxMessages {
+		out = out[len(out)-maxMessages:]
+	}
+	return out
 }

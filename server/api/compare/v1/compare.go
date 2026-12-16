@@ -21,16 +21,18 @@ type CompareStatusRes struct {
 }
 
 type CompareRunReq struct {
-	g.Meta         `path:"/compare/run" method:"post" tags:"效果对比" summary:"执行原始底座与微调 LoRA 的同题推理对比"`
-	JobID          string   `json:"jobId" v:"required#请选择已完成的微调任务"`
-	Prompt         string   `json:"prompt" v:"required|max-length:8000#请输入测试提示词|提示词最多 8000 字"`
-	SystemPrompt   string   `json:"systemPrompt" v:"max-length:4000#系统提示词最多 4000 字"`
-	Mode           string   `json:"mode" d:"compare" dc:"compare=左右对比, base=仅原版, tuned=仅微调版"`
-	MaxNewTokens   int      `json:"maxNewTokens" d:"512"`
-	Temperature    *float64 `json:"temperature"`
-	TopP           *float64 `json:"topP"`
-	RepeatPenalty  *float64 `json:"repeatPenalty"`
-	EnableThinking bool     `json:"enableThinking"`
+	g.Meta         `path:"/compare/run" method:"post" tags:"效果对比" summary:"执行原始底座与微调 LoRA 的单轮/多轮长对话对比"`
+	JobID          string                         `json:"jobId" v:"required#请选择已完成的微调任务"`
+	Prompt         string                         `json:"prompt" v:"required|max-length:8000#请输入测试提示词|提示词最多 8000 字"`
+	SystemPrompt   string                         `json:"systemPrompt" v:"max-length:4000#系统提示词最多 4000 字"`
+	BaseHistory    []trainerclient.CompareMessage `json:"baseHistory" dc:"原始底座独立多轮上下文历史"`
+	TunedHistory   []trainerclient.CompareMessage `json:"tunedHistory" dc:"微调版独立多轮上下文历史"`
+	Mode           string                         `json:"mode" d:"compare" dc:"compare=左右对比, base=仅原版, tuned=仅微调版"`
+	MaxNewTokens   int                            `json:"maxNewTokens" d:"512"`
+	Temperature    *float64                       `json:"temperature"`
+	TopP           *float64                       `json:"topP"`
+	RepeatPenalty  *float64                       `json:"repeatPenalty"`
+	EnableThinking bool                           `json:"enableThinking"`
 }
 
 type CompareRunRes struct {

@@ -78,6 +78,41 @@ class TestTrainerJobRunner(unittest.TestCase):
         with self.assertRaises(ValueError):
             _safe_resolve_dir(root, "../../etc")
 
+    def test_compare_multiturn_history_and_budget_trim(self) -> None:
+        from compare_engine import fit_compare_prompt_to_budget, normalize_compare_history
+
+        class BudgetTokenizer:
+            def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True, enable_thinking=False):
+                return "\n".join(f"{m['role']}:{m['content']}" for m in messages)
+
+            def encode(self, text, add_special_tokens=False):
+                return list(text)
+
+        raw = [
+            {"role": "system", "content": "ignored"},
+            {"role": "user", "content": "第一段设定主角叫林渊"},
+            {"role": "assistant", "content": "林渊推开了古庙大门" * 5},
+            {"role": "user", "content": "继续写"},
+            {"role": "assistant", "content": "一阵寒风吹过"},
+        ]
+        cleaned = normalize_compare_history(raw)
+        self.assertEqual(len(cleaned), 4)
+        self.assertEqual(cleaned[0]["role"], "user")
+
+        text, kept = fit_compare_prompt_to_budget(
+            tokenizer=BudgetTokenizer(),
+            prompt="接下来发生了什么",
+            system_prompt="你是小说助手",
+            history=cleaned,
+            enable_thinking=False,
+            max_context_tokens=60,
+        )
+        # 预算紧张时应裁剪掉最早一轮，同时保留 system 和最新一轮历史与当前问题
+        self.assertEqual(kept, 2)
+        self.assertIn("system:你是小说助手", text)
+        self.assertIn("assistant:一阵寒风吹过", text)
+        self.assertIn("user:接下来发生了什么", text)
+
 
 if __name__ == "__main__":
     unittest.main()

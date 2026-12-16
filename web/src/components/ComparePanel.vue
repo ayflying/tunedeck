@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { compareApi } from '@/api/endpoints'
 import type {
+  CompareMessage,
   CompareMode,
   CompareOutput,
   CompareStatus,
@@ -9,7 +10,7 @@ import type {
   TrainJob,
 } from '@/types/api'
 
-interface CompareRound {
+interface CompareTurn {
   id: number
   createdAt: string
   jobId: string
@@ -18,6 +19,7 @@ interface CompareRound {
   mode: CompareMode | string
   prompt: string
   systemPrompt: string
+  carryContext: boolean
   base: CompareOutput | null
   tuned: CompareOutput | null
 }
@@ -38,7 +40,9 @@ const trainingActive = computed(() => Boolean(props.trainerHealth?.activeJobId))
 
 const selectedJobId = ref('')
 const mode = ref<CompareMode>('compare')
+const carryContext = ref(true)
 const prompt = ref('')
+const pendingPrompt = ref('')
 const systemPrompt = ref('')
 const showAdvanced = ref(false)
 const maxNewTokens = ref(512)
@@ -54,9 +58,10 @@ const unloading = ref(false)
 const elapsedSec = ref(0)
 const errorMsg = ref('')
 const copiedKey = ref('')
-const rounds = ref<CompareRound[]>([])
+const turns = ref<CompareTurn[]>([])
+const chatEndRef = ref<HTMLElement | null>(null)
 
-let roundSeq = 1
+let turnSeq = 1
 let elapsedTimer: number | null = null
 let statusTimer: number | null = null
 
@@ -65,10 +70,17 @@ const selectedJob = computed(
 )
 
 const modeLabels: Record<CompareMode, string> = {
-  compare: '左右对比',
+  compare: '左右双屏对比',
   tuned: '仅微调版',
   base: '仅原版',
 }
+
+// 统计当前会话已累积的上下文轮数与最新一次输入 Token 消耗
+const latestContextTokens = computed(() => {
+  const last = turns.value[turns.value.length - 1]
+  if (!last) return 0
+  return Math.max(last.tuned?.promptTokens ?? 0, last.base?.promptTokens ?? 0)
+})
 
 function stageTag(stage: string): string {
   return stage === 'pt' ? 'PT' : 'SFT'
@@ -90,6 +102,29 @@ function formatClock(date: Date): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+/**
+ * 为「原始底座」与「微调后」各自构造独立的上下文消息序列：
+ * - 左列原版仅看它自己前几轮生成的回复
+ * - 右列微调版仅看微调版前几轮生成的回复
+ * 这样在多轮长剧情/深度追问中，两侧完全独立延续，不会互相污染风格与设定。
+ */
+function buildSideHistory(side: 'base' | 'tuned'): CompareMessage[] {
+  if (!carryContext.value || turns.value.length === 0) return []
+  const out: CompareMessage[] = []
+  for (const t of turns.value) {
+    const replyObj = side === 'base' ? t.base : t.tuned
+    if (!replyObj || !replyObj.reply) continue
+    out.push({ role: 'user', content: t.prompt })
+    out.push({ role: 'assistant', content: replyObj.reply })
+  }
+  return out
+}
+
+async function scrollToLatest() {
+  await nextTick()
+  chatEndRef.value?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+}
+
 async function loadCompareStatus() {
   loadingStatus.value = true
   try {
@@ -101,9 +136,25 @@ async function loadCompareStatus() {
   }
 }
 
+function startNewConversation() {
+  turns.value = []
+  turnSeq = 1
+  errorMsg.value = ''
+}
+
 function handleJobChange() {
+  // 切换不同微调产物时重置多轮上下文，避免把旧任务的风格带入新任务对话
+  startNewConversation()
   if (selectedJobId.value) {
     emit('selectJob', selectedJobId.value)
+  }
+}
+
+function undoLastTurn() {
+  if (running.value || turns.value.length === 0) return
+  const last = turns.value.pop()
+  if (last) {
+    prompt.value = last.prompt
   }
 }
 
@@ -120,14 +171,14 @@ async function handleUnload() {
   }
 }
 
-async function handleRun() {
+async function handleSend() {
   const cleanPrompt = prompt.value.trim()
   if (!selectedJobId.value) {
     errorMsg.value = '请先选择一个已完成的微调任务'
     return
   }
   if (!cleanPrompt) {
-    errorMsg.value = '请输入测试提示词'
+    errorMsg.value = '请输入对话内容'
     return
   }
   if (trainingActive.value) {
@@ -135,20 +186,29 @@ async function handleRun() {
     return
   }
 
+  const baseHistory = buildSideHistory('base')
+  const tunedHistory = buildSideHistory('tuned')
+  const currentSystem = systemPrompt.value.trim()
+  const currentMode = mode.value
+  const currentCarry = carryContext.value
+
   errorMsg.value = ''
+  pendingPrompt.value = cleanPrompt
+  prompt.value = ''
   running.value = true
   elapsedSec.value = 0
   elapsedTimer = window.setInterval(() => {
     elapsedSec.value += 1
   }, 1000)
+  void scrollToLatest()
 
-  const currentSystem = systemPrompt.value.trim()
-  const currentMode = mode.value
   try {
     const res = await compareApi.run({
       jobId: selectedJobId.value,
       prompt: cleanPrompt,
       systemPrompt: currentSystem,
+      baseHistory,
+      tunedHistory,
       mode: currentMode,
       maxNewTokens: Number(maxNewTokens.value) || 512,
       temperature: Number.isFinite(Number(temperature.value)) ? Number(temperature.value) : 0.7,
@@ -156,8 +216,8 @@ async function handleRun() {
       repeatPenalty: Number.isFinite(Number(repeatPenalty.value)) ? Number(repeatPenalty.value) : 1.15,
       enableThinking: enableThinking.value,
     })
-    rounds.value.unshift({
-      id: roundSeq++,
+    turns.value.push({
+      id: turnSeq++,
       createdAt: formatClock(new Date()),
       jobId: res.jobId,
       jobName: res.jobName,
@@ -165,11 +225,17 @@ async function handleRun() {
       mode: res.mode,
       prompt: cleanPrompt,
       systemPrompt: currentSystem,
+      carryContext: currentCarry,
       base: res.base,
       tuned: res.tuned,
     })
+    pendingPrompt.value = ''
     await loadCompareStatus()
+    void scrollToLatest()
   } catch (err) {
+    // 失败时把用户刚才发的内容还原回输入框，方便直接重试
+    prompt.value = cleanPrompt
+    pendingPrompt.value = ''
     errorMsg.value = err instanceof Error ? err.message : '对比推理执行失败'
   } finally {
     running.value = false
@@ -183,15 +249,7 @@ async function handleRun() {
 function handleKeydown(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !running.value) {
     event.preventDefault()
-    void handleRun()
-  }
-}
-
-function reusePrompt(item: CompareRound) {
-  prompt.value = item.prompt
-  if (item.systemPrompt) {
-    systemPrompt.value = item.systemPrompt
-    showAdvanced.value = true
+    void handleSend()
   }
 }
 
@@ -211,6 +269,9 @@ watch(
   () => [props.preselectedJobId, succeededJobs.value] as const,
   ([pre, list]) => {
     if (pre && list.some((j) => j.id === pre)) {
+      if (selectedJobId.value && selectedJobId.value !== pre) {
+        startNewConversation()
+      }
       selectedJobId.value = pre
       return
     }
@@ -237,23 +298,18 @@ onUnmounted(() => {
 
 <template>
   <div class="compare-page">
-    <!-- 顶部配置与显存缓存控制栏 -->
+    <!-- 顶部配置与显存缓存栏 -->
     <section class="panel section-box">
       <div class="section-head">
         <div>
-          <h2>微调效果对比</h2>
+          <h2>微调效果对比（支持多轮长对话上下文）</h2>
           <p class="desc">
-            单份 4-bit 底座通过动态切换 LoRA 适配器同题作答，直观对比「原始底座」与「微调后」差异（首次加载约 20~40 秒，后续同任务毫秒切换，空闲 10 分钟自动释放显存）。
+            左右双通道各自独立维护多轮对话历史：原版顺着原版的剧情续写，微调版顺着微调版的剧情续写，方便深度检验长上下文记忆、文风一致性与防复读效果。
           </p>
         </div>
 
         <div class="cache-actions">
-          <span
-            v-if="status?.busy || running"
-            class="badge badge-running"
-          >
-            GPU 生成中…
-          </span>
+          <span v-if="status?.busy || running" class="badge badge-running">GPU 生成中…</span>
           <span
             v-else-if="status?.loaded"
             class="badge badge-succeeded"
@@ -278,11 +334,11 @@ onUnmounted(() => {
       </div>
 
       <div v-if="trainingActive" class="alert-info" style="margin-bottom: 14px">
-        当前 GPU 正在运行训练任务，为避免显存溢出已锁定对比推理；训练完成后即可直接测试微调效果。
+        当前 GPU 正在运行训练任务，为避免显存溢出已锁定对比推理；训练完成后即可继续长对话测试。
       </div>
 
       <div v-if="succeededJobs.length === 0" class="empty-box">
-        <p style="margin: 0 0 12px">当前账号还没有已完成的微调任务，完成一次训练后即可在这里快速对比训前与训后效果。</p>
+        <p style="margin: 0 0 12px">当前账号还没有已完成的微调任务，完成一次训练后即可在这里开启多轮效果对比。</p>
         <button type="button" class="btn btn-primary btn-sm" @click="emit('goWorkbench')">前往训练工作台</button>
       </div>
 
@@ -322,26 +378,27 @@ onUnmounted(() => {
           </div>
 
           <div class="advanced-toggle-wrap">
-            <span class="field-label">高级设置</span>
+            <span class="field-label">参数与设定</span>
             <button type="button" class="btn" @click="showAdvanced = !showAdvanced">
-              {{ showAdvanced ? '收起采样参数' : '采样参数与系统提示词' }}
+              {{ showAdvanced ? '收起参数与 System Prompt' : '采样参数与系统设定' }}
             </button>
           </div>
         </div>
 
         <div v-if="selectedJob" class="job-meta-bar">
-          <span class="meta-chip">底座模型：<strong class="mono">{{ selectedJob.modelName }}</strong></span>
-          <span class="meta-chip">训练阶段：<strong class="mono">{{ stageTag(selectedJob.stage) }}</strong></span>
+          <span class="meta-chip">底座：<strong class="mono">{{ selectedJob.modelName }}</strong></span>
+          <span class="meta-chip">阶段：<strong class="mono">{{ stageTag(selectedJob.stage) }}</strong></span>
           <span class="meta-chip">数据集：<strong>{{ selectedJob.datasetName }}</strong></span>
-          <span v-if="selectedJob.currentLoss" class="meta-chip">
-            最终 Loss：<strong class="mono">{{ selectedJob.currentLoss.toFixed(4) }}</strong>
+          <span class="meta-chip">
+            当前会话：<strong class="mono">{{ turns.length }}</strong> 轮
+            <template v-if="latestContextTokens > 0">（最近输入约 <strong class="mono">{{ latestContextTokens }}</strong> tok）</template>
           </span>
         </div>
 
         <div v-if="showAdvanced" class="advanced-box">
           <div class="param-grid">
             <div>
-              <label class="field-label" for="cmp-max-tokens">最大生成 Token 数</label>
+              <label class="field-label" for="cmp-max-tokens">单轮最大生成 Token 数</label>
               <input
                 id="cmp-max-tokens"
                 v-model.number="maxNewTokens"
@@ -353,7 +410,7 @@ onUnmounted(() => {
               />
             </div>
             <div>
-              <label class="field-label" for="cmp-temp">温度（Temperature，0 为确定性输出）</label>
+              <label class="field-label" for="cmp-temp">温度（Temperature）</label>
               <input
                 id="cmp-temp"
                 v-model.number="temperature"
@@ -393,17 +450,17 @@ onUnmounted(() => {
           <div class="advanced-extra">
             <label class="checkbox-row">
               <input v-model="enableThinking" type="checkbox" />
-              <span>开启思考过程（适用于 Qwen3 等支持 Thinking 模式的底座，关闭时响应更快）</span>
+              <span>开启思考过程（适用于 Qwen3 等 Thinking 底座，长剧情对话建议保持关闭以加快速度并省上下文）</span>
             </label>
 
             <div>
-              <label class="field-label" for="cmp-sys-prompt">系统提示词（System Prompt，可选，将同时作用于原版与微调版）</label>
+              <label class="field-label" for="cmp-sys-prompt">系统设定（System Prompt，整个长对话期间持续生效）</label>
               <textarea
                 id="cmp-sys-prompt"
                 v-model="systemPrompt"
                 rows="2"
                 class="textarea"
-                placeholder="例如：你是一个专业的小说续写助手，请保持第三人称克制细腻的叙事风格。"
+                placeholder="例如：你是一个专业的小说续写助手，每次续写一段推进剧情，保持角色设定一致且不要重复前文。"
               />
             </div>
           </div>
@@ -411,158 +468,179 @@ onUnmounted(() => {
       </template>
     </section>
 
-    <!-- 提示词输入区 -->
-    <section v-if="succeededJobs.length > 0" class="panel section-box">
-      <div class="composer-head">
-        <label class="field-label" for="cmp-prompt" style="margin: 0">测试提示词（同一道题同时发给原版与微调版）</label>
-        <span class="sub">快捷键：Ctrl + Enter 发送</span>
+    <!-- 多轮双屏长对话流（从第 1 轮到最新一轮自然向下展开） -->
+    <template v-if="succeededJobs.length > 0">
+      <div v-if="turns.length === 0 && !running" class="panel empty-history">
+        在下方输入框开启第一句对话（例如设定剧情背景、角色或业务场景），随后直接追问「继续写下一段」「换个视角展开」等，左右两侧会自动各自携带前文上下文连续作答（超 12K tokens 自动平滑滑动窗口防爆显存）。
       </div>
 
-      <textarea
-        id="cmp-prompt"
-        v-model="prompt"
-        rows="4"
-        class="textarea prompt-area"
-        :disabled="running"
-        placeholder="输入你想检验的问题、剧情续写片段或业务指令，点击右侧按钮即可同屏查看微调前后输出差异…"
-        @keydown="handleKeydown"
-      />
+      <div v-else class="chat-stream">
+        <section v-for="turn in turns" :key="turn.id" class="panel turn-card">
+          <div class="turn-user-bar">
+            <div class="turn-user-left">
+              <span class="round-num mono">第 {{ turn.id }} 轮</span>
+              <span class="badge badge-neutral" v-if="turn.carryContext && turn.id > 1">已携带前文上下文</span>
+              <span class="badge badge-neutral" v-else-if="turn.id > 1">单轮独立</span>
+              <span class="sub mono">{{ turn.createdAt }}</span>
+            </div>
+          </div>
 
-      <div v-if="errorMsg" class="alert-err" style="margin-top: 10px">{{ errorMsg }}</div>
+          <div class="user-bubble">{{ turn.prompt }}</div>
 
-      <div class="composer-footer">
-        <div class="sub">
-          <template v-if="running">
-            正在 GPU 上推理生成（已耗时 <strong class="mono">{{ elapsedSec }}s</strong>，首次加载模型可能需要 20~40 秒）…
-          </template>
-          <template v-else>
-            模式：<strong>{{ modeLabels[mode] }}</strong> · max_tokens={{ maxNewTokens }} · temp={{ temperature }} · repeat={{ repeatPenalty }}
-          </template>
+          <div class="compare-grid" :class="{ single: !(turn.base && turn.tuned) }">
+            <article v-if="turn.base" class="reply-card base-card">
+              <header class="reply-head">
+                <div class="reply-title-group">
+                  <span class="reply-title">原始底座（未微调）</span>
+                  <span class="badge badge-neutral">Base</span>
+                </div>
+                <div class="reply-stats mono">
+                  <span v-if="turn.base.promptTokens">输入 {{ turn.base.promptTokens }} tok</span>
+                  <span v-if="turn.base.promptTokens">·</span>
+                  <span>输出 {{ turn.base.tokens }} tok</span>
+                  <span>·</span>
+                  <span>{{ formatDuration(turn.base.durationMs) }}</span>
+                  <span>·</span>
+                  <span>{{ turn.base.tokensPerSec }} tok/s</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    @click="copyReply(`base-${turn.id}`, turn.base.reply)"
+                  >
+                    {{ copiedKey === `base-${turn.id}` ? '已复制' : '复制' }}
+                  </button>
+                </div>
+              </header>
+              <div class="reply-body">{{ turn.base.reply || '（模型未输出内容）' }}</div>
+            </article>
+
+            <article v-if="turn.tuned" class="reply-card tuned-card">
+              <header class="reply-head">
+                <div class="reply-title-group">
+                  <span class="reply-title">微调后（挂载 LoRA）</span>
+                  <span class="badge badge-succeeded">LoRA</span>
+                </div>
+                <div class="reply-stats mono">
+                  <span v-if="turn.tuned.promptTokens">输入 {{ turn.tuned.promptTokens }} tok</span>
+                  <span v-if="turn.tuned.promptTokens">·</span>
+                  <span>输出 {{ turn.tuned.tokens }} tok</span>
+                  <span>·</span>
+                  <span>{{ formatDuration(turn.tuned.durationMs) }}</span>
+                  <span>·</span>
+                  <span>{{ turn.tuned.tokensPerSec }} tok/s</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    @click="copyReply(`tuned-${turn.id}`, turn.tuned.reply)"
+                  >
+                    {{ copiedKey === `tuned-${turn.id}` ? '已复制' : '复制' }}
+                  </button>
+                </div>
+              </header>
+              <div class="reply-body">{{ turn.tuned.reply || '（模型未输出内容）' }}</div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 当前生成中的实时占位轮次 -->
+        <section v-if="running" class="panel turn-card pending-card">
+          <div class="turn-user-bar">
+            <div class="turn-user-left">
+              <span class="round-num mono">第 {{ turns.length + 1 }} 轮</span>
+              <span class="badge badge-running">GPU 推理中 · {{ elapsedSec }}s</span>
+            </div>
+          </div>
+          <div class="user-bubble">{{ pendingPrompt }}</div>
+          <div class="compare-grid" :class="{ single: mode !== 'compare' }">
+            <div v-if="mode === 'compare' || mode === 'base'" class="reply-card base-card">
+              <div class="reply-head">
+                <span class="reply-title">原始底座（未微调）</span>
+                <span class="badge badge-neutral">推理中</span>
+              </div>
+              <div class="reply-body muted-text">正在携带原始底座上下文生成回复…</div>
+            </div>
+            <div v-if="mode === 'compare' || mode === 'tuned'" class="reply-card tuned-card">
+              <div class="reply-head">
+                <span class="reply-title">微调后（挂载 LoRA）</span>
+                <span class="badge badge-running">推理中</span>
+              </div>
+              <div class="reply-body muted-text">正在携带微调版上下文生成回复…</div>
+            </div>
+          </div>
+        </section>
+
+        <div ref="chatEndRef" />
+      </div>
+
+      <!-- 底部多轮对话输入区 -->
+      <section class="panel composer-box">
+        <div class="composer-top">
+          <label class="checkbox-row">
+            <input v-model="carryContext" type="checkbox" :disabled="running" />
+            <span>
+              <strong>多轮连续上下文</strong>（已携入 <strong class="mono">{{ turns.length }}</strong> 轮历史，左右双模型各自延续自己的前文）
+            </span>
+          </label>
+
+          <div class="composer-tools">
+            <button
+              v-if="turns.length > 0"
+              type="button"
+              class="btn btn-sm"
+              :disabled="running"
+              @click="undoLastTurn"
+            >
+              撤销上一轮重问
+            </button>
+            <button
+              v-if="turns.length > 0"
+              type="button"
+              class="btn btn-sm"
+              :disabled="running"
+              @click="startNewConversation"
+            >
+              开启新对话
+            </button>
+          </div>
         </div>
 
-        <div class="footer-btns">
-          <button
-            v-if="rounds.length > 0"
-            type="button"
-            class="btn btn-sm"
-            :disabled="running"
-            @click="rounds = []"
-          >
-            清空历史（{{ rounds.length }}）
-          </button>
+        <textarea
+          id="cmp-prompt"
+          v-model="prompt"
+          rows="3"
+          class="textarea prompt-area"
+          :disabled="running"
+          :placeholder="
+            turns.length === 0
+              ? '输入第一句开启长对话测试（如：帮我写一个悬疑故事开头，主角叫林渊…） · Ctrl + Enter 发送'
+              : '继续追问或续写（如：继续写下一段，主角推开门后发现了什么？） · Ctrl + Enter 发送'
+          "
+          @keydown="handleKeydown"
+        />
+
+        <div v-if="errorMsg" class="alert-err" style="margin-top: 10px">{{ errorMsg }}</div>
+
+        <div class="composer-footer">
+          <div class="sub">
+            <template v-if="running">
+              正在 GPU 上双通道推理（已耗时 <strong class="mono">{{ elapsedSec }}s</strong>，首次冷加载约 20~40 秒，后续秒切）…
+            </template>
+            <template v-else>
+              {{ modeLabels[mode] }} · max_tokens={{ maxNewTokens }} · temp={{ temperature }} · repeat={{ repeatPenalty }} · 快捷键 Ctrl + Enter
+            </template>
+          </div>
+
           <button
             type="button"
             class="btn btn-primary"
             :disabled="running || trainingActive || !prompt.trim()"
-            @click="handleRun"
+            @click="handleSend"
           >
-            {{ running ? `推理对比中 (${elapsedSec}s)…` : '开始对比生成' }}
+            {{ running ? `生成中 (${elapsedSec}s)…` : turns.length === 0 ? '发送首轮对比' : '继续对话对比' }}
           </button>
         </div>
-      </div>
-    </section>
-
-    <!-- 生成中占位提示 -->
-    <section v-if="running" class="panel section-box pending-card">
-      <div class="pending-title">正在生成本轮对比结果…（已用时 <span class="mono">{{ elapsedSec }}s</span>）</div>
-      <div class="pending-prompt">{{ prompt.trim() }}</div>
-      <div class="compare-grid" :class="{ single: mode !== 'compare' }">
-        <div v-if="mode === 'compare' || mode === 'base'" class="reply-card base-card loading-shimmer">
-          <div class="reply-head">
-            <span class="reply-title">原始底座（未微调）</span>
-            <span class="badge badge-neutral">推理中</span>
-          </div>
-          <div class="reply-body muted-text">正在等待原版底座生成回复…</div>
-        </div>
-        <div v-if="mode === 'compare' || mode === 'tuned'" class="reply-card tuned-card loading-shimmer">
-          <div class="reply-head">
-            <span class="reply-title">微调后（挂载 LoRA）</span>
-            <span class="badge badge-running">推理中</span>
-          </div>
-          <div class="reply-body muted-text">正在挂载 LoRA 权重生成回复…</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 历史对比结果列表 -->
-    <section v-for="item in rounds" :key="item.id" class="panel section-box round-card">
-      <div class="round-head">
-        <div class="round-meta">
-          <span class="round-num mono">#{{ item.id }}</span>
-          <strong class="round-job">{{ item.jobName }}</strong>
-          <span class="badge badge-neutral mono">{{ item.modelName }}</span>
-          <span class="sub mono">{{ item.createdAt }}</span>
-        </div>
-        <button type="button" class="btn btn-sm" :disabled="running" @click="reusePrompt(item)">
-          重填此题
-        </button>
-      </div>
-
-      <div class="prompt-quote">
-        <div v-if="item.systemPrompt" class="sys-quote">
-          <span class="quote-tag">System</span>
-          <span>{{ item.systemPrompt }}</span>
-        </div>
-        <div class="user-quote">
-          <span class="quote-tag primary">Prompt</span>
-          <span class="user-quote-text">{{ item.prompt }}</span>
-        </div>
-      </div>
-
-      <div class="compare-grid" :class="{ single: !(item.base && item.tuned) }">
-        <article v-if="item.base" class="reply-card base-card">
-          <header class="reply-head">
-            <div class="reply-title-group">
-              <span class="reply-title">原始底座（未微调）</span>
-              <span class="badge badge-neutral">Base</span>
-            </div>
-            <div class="reply-stats mono">
-              <span>{{ item.base.tokens }} tok</span>
-              <span>·</span>
-              <span>{{ formatDuration(item.base.durationMs) }}</span>
-              <span>·</span>
-              <span>{{ item.base.tokensPerSec }} tok/s</span>
-              <button
-                type="button"
-                class="copy-btn"
-                @click="copyReply(`base-${item.id}`, item.base.reply)"
-              >
-                {{ copiedKey === `base-${item.id}` ? '已复制' : '复制' }}
-              </button>
-            </div>
-          </header>
-          <div class="reply-body">{{ item.base.reply || '（模型未输出内容）' }}</div>
-        </article>
-
-        <article v-if="item.tuned" class="reply-card tuned-card">
-          <header class="reply-head">
-            <div class="reply-title-group">
-              <span class="reply-title">微调后（挂载 LoRA）</span>
-              <span class="badge badge-succeeded">LoRA</span>
-            </div>
-            <div class="reply-stats mono">
-              <span>{{ item.tuned.tokens }} tok</span>
-              <span>·</span>
-              <span>{{ formatDuration(item.tuned.durationMs) }}</span>
-              <span>·</span>
-              <span>{{ item.tuned.tokensPerSec }} tok/s</span>
-              <button
-                type="button"
-                class="copy-btn"
-                @click="copyReply(`tuned-${item.id}`, item.tuned.reply)"
-              >
-                {{ copiedKey === `tuned-${item.id}` ? '已复制' : '复制' }}
-              </button>
-            </div>
-          </header>
-          <div class="reply-body">{{ item.tuned.reply || '（模型未输出内容）' }}</div>
-        </article>
-      </div>
-    </section>
-
-    <section v-if="succeededJobs.length > 0 && rounds.length === 0 && !running" class="panel empty-history">
-      输入一条测试提示词并点击「开始对比生成」，即可同屏左右对比微调前后的回答风格、知识掌握度与输出速度。
-    </section>
+      </section>
+    </template>
   </div>
 </template>
 
@@ -574,7 +652,7 @@ onUnmounted(() => {
 }
 
 .section-box {
-  padding: 20px;
+  padding: 18px 20px;
 }
 
 .section-head {
@@ -583,7 +661,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .section-head h2 {
@@ -658,7 +736,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 10px 18px;
   margin-top: 12px;
-  padding: 9px 12px;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   border: 1px solid var(--line-subtle);
@@ -702,79 +780,29 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.textarea {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  resize: vertical;
-  outline: none;
-  line-height: 1.6;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.textarea:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.composer-head {
+.chat-stream {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
+  flex-direction: column;
+  gap: 14px;
 }
 
-.prompt-area {
-  min-height: 96px;
-}
-
-.composer-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 12px;
-}
-
-.footer-btns {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.turn-card {
+  padding: 16px 18px;
 }
 
 .pending-card {
   border-color: var(--accent-border);
 }
 
-.pending-title {
-  font-weight: 600;
-  color: var(--accent);
-  margin-bottom: 8px;
-}
-
-.pending-prompt {
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  color: var(--ink-secondary);
-  font-size: 13px;
-  margin-bottom: 14px;
-  white-space: pre-wrap;
-}
-
-.round-head {
+.turn-user-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 
-.round-meta {
+.turn-user-left {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -784,8 +812,7 @@ onUnmounted(() => {
 .round-num {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
@@ -793,47 +820,17 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
-.round-job {
-  font-size: 14px;
-}
-
-.prompt-quote {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+.user-bubble {
+  padding: 11px 14px;
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
-  border: 1px solid var(--line-subtle);
+  border-left: 3px solid var(--accent);
   margin-bottom: 14px;
-  font-size: 13.5px;
-}
-
-.sys-quote,
-.user-quote {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.user-quote-text {
+  font-size: 14px;
+  line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.quote-tag {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-recessed);
-  color: var(--ink-secondary);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.quote-tag.primary {
-  background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--ink-primary);
 }
 
 .compare-grid {
@@ -865,7 +862,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 9px 14px;
   border-bottom: 1px solid var(--line-subtle);
   background: var(--bg-subtle);
 }
@@ -890,6 +887,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--ink-muted);
 }
@@ -916,12 +914,65 @@ onUnmounted(() => {
   line-height: 1.72;
   white-space: pre-wrap;
   word-break: break-word;
-  min-height: 120px;
+  min-height: 104px;
   color: var(--ink-primary);
 }
 
 .muted-text {
   color: var(--ink-muted);
+}
+
+.composer-box {
+  position: sticky;
+  bottom: 14px;
+  padding: 16px 18px;
+  border-color: var(--line-strong);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+}
+
+.composer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  resize: vertical;
+  outline: none;
+  line-height: 1.6;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.prompt-area {
+  min-height: 82px;
+}
+
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
 }
 
 .empty-box,

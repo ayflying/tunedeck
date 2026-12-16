@@ -59,8 +59,11 @@ class CompareEngine:
         job_id = str(payload.get("jobId") or "").strip()
         prompt = str(payload.get("prompt") or "").strip()
         system_prompt = str(payload.get("systemPrompt") or "").strip()
+        base_history = normalize_compare_history(payload.get("baseHistory"))
+        tuned_history = normalize_compare_history(payload.get("tunedHistory"))
         mode = str(payload.get("mode") or "compare").strip().lower()
         max_new_tokens = max(16, min(2048, int(payload.get("maxNewTokens", 512) or 512)))
+        max_context_tokens = max(1024, min(24576, int(payload.get("maxContextTokens", 12288) or 12288)))
         temperature = max(0.0, min(2.0, float(payload.get("temperature", 0.7))))
         top_p = max(0.1, min(1.0, float(payload.get("topP", 0.9))))
         repeat_penalty = max(1.0, min(1.5, float(payload.get("repeatPenalty", 1.15))))
@@ -86,6 +89,7 @@ class CompareEngine:
                 "prompt": prompt,
                 "system_prompt": system_prompt,
                 "max_new_tokens": max_new_tokens,
+                "max_context_tokens": max_context_tokens,
                 "temperature": temperature,
                 "top_p": top_p,
                 "repeat_penalty": repeat_penalty,
@@ -101,9 +105,9 @@ class CompareEngine:
             }
 
             if mode in ("compare", "base"):
-                result["base"] = self._generate(use_adapter=False, **gen_kwargs)
+                result["base"] = self._generate(use_adapter=False, history=base_history, **gen_kwargs)
             if mode in ("compare", "tuned"):
-                result["tuned"] = self._generate(use_adapter=True, **gen_kwargs)
+                result["tuned"] = self._generate(use_adapter=True, history=tuned_history, **gen_kwargs)
 
             with self._lock:
                 self._last_used_at = time.time()
@@ -162,7 +166,9 @@ class CompareEngine:
         use_adapter: bool,
         prompt: str,
         system_prompt: str,
+        history: list[dict[str, str]],
         max_new_tokens: int,
+        max_context_tokens: int,
         temperature: float,
         top_p: float,
         repeat_penalty: float,
@@ -172,7 +178,14 @@ class CompareEngine:
 
         tokenizer = self._tokenizer
         model = self._model
-        input_text = format_compare_prompt(tokenizer, prompt, system_prompt, enable_thinking)
+        input_text, kept_history = fit_compare_prompt_to_budget(
+            tokenizer=tokenizer,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            history=history,
+            enable_thinking=enable_thinking,
+            max_context_tokens=max_context_tokens,
+        )
         inputs = tokenizer(input_text, return_tensors="pt").to(model.device)
         input_len = int(inputs["input_ids"].shape[-1])
 
@@ -202,6 +215,8 @@ class CompareEngine:
         reply = tokenizer.decode(new_ids, skip_special_tokens=True).strip()
         return {
             "reply": reply,
+            "promptTokens": input_len,
+            "historyMessages": kept_history,
             "tokens": out_tokens,
             "durationMs": int(elapsed * 1000),
             "tokensPerSec": round(out_tokens / elapsed, 1),
@@ -236,16 +251,36 @@ class CompareEngine:
                     self._release_locked()
 
 
+def normalize_compare_history(raw: Any, max_messages: int = 40) -> list[dict[str, str]]:
+    """清洗多轮历史消息，仅保留合法的 user/assistant 消息并截取最近 N 条。"""
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        content = str(item.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            cleaned.append({"role": role, "content": content})
+    if len(cleaned) > max_messages:
+        cleaned = cleaned[-max_messages:]
+    return cleaned
+
+
 def format_compare_prompt(
     tokenizer: Any,
     prompt: str,
     system_prompt: str,
     enable_thinking: bool,
+    history: list[dict[str, str]] | None = None,
 ) -> str:
-    """优先使用模型自带 chat_template 构造对话输入，并兼容 Qwen3 的 enable_thinking 参数。"""
+    """优先使用模型自带 chat_template 构造单轮或多轮对话输入，并兼容 Qwen3 的 enable_thinking 参数。"""
     messages: list[dict[str, str]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
+    if history:
+        messages.extend(history)
     messages.append({"role": "user", "content": prompt})
 
     apply_fn = getattr(tokenizer, "apply_chat_template", None)
@@ -266,7 +301,45 @@ def format_compare_prompt(
                 pass
         except Exception:
             pass
-    return f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+    parts: list[str] = []
+    if system_prompt:
+        parts.append(f"System: {system_prompt}")
+    for msg in history or []:
+        tag = "User" if msg["role"] == "user" else "Assistant"
+        parts.append(f"{tag}: {msg['content']}")
+    parts.append(f"User: {prompt}")
+    parts.append("Assistant:")
+    return "\n\n".join(parts)
+
+
+def fit_compare_prompt_to_budget(
+    *,
+    tokenizer: Any,
+    prompt: str,
+    system_prompt: str,
+    history: list[dict[str, str]],
+    enable_thinking: bool,
+    max_context_tokens: int,
+) -> tuple[str, int]:
+    """
+    在多轮长对话超过上下文预算时，自动从最早的历史轮次开始平滑裁剪，
+    始终保留 system_prompt 与当前轮 prompt，避免长对话触发单卡 KV Cache OOM。
+    """
+    trimmed = list(history)
+    encode_fn = getattr(tokenizer, "encode", None)
+    while True:
+        text = format_compare_prompt(tokenizer, prompt, system_prompt, enable_thinking, trimmed)
+        if not trimmed or not callable(encode_fn):
+            return text, len(trimmed)
+        try:
+            tok_len = len(encode_fn(text, add_special_tokens=False))
+        except TypeError:
+            tok_len = len(encode_fn(text))
+        if tok_len <= max_context_tokens:
+            return text, len(trimmed)
+        # 优先成对丢弃最早的一轮（user + assistant），保持对话角色交替合法
+        drop_n = 2 if len(trimmed) >= 2 else 1
+        trimmed = trimmed[drop_n:]
 
 
 def _safe_resolve_dir(root: Path, rel_path: str) -> Path:

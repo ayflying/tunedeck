@@ -245,6 +245,11 @@ export interface IngestTask {
 
 export type CompareMode = 'compare' | 'base' | 'tuned'
 
+export interface CompareMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
 export interface CompareStatus {
   loaded: boolean
   busy: boolean
@@ -257,6 +262,8 @@ export interface CompareStatus {
 
 export interface CompareOutput {
   reply: string
+  promptTokens?: number
+  historyMessages?: number
   tokens: number
   durationMs: number
   tokensPerSec: number
@@ -266,6 +273,8 @@ export interface CompareRunPayload {
   jobId: string
   prompt: string
   systemPrompt?: string
+  baseHistory?: CompareMessage[]
+  tunedHistory?: CompareMessage[]
   mode: CompareMode
   maxNewTokens: number
   temperature: number
