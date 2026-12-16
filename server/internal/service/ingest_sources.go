@@ -206,8 +206,13 @@ func buildGitBasicAuthHeader(username, password, token string) (string, []string
 	return "Authorization: Basic " + basic, secrets, nil
 }
 
-// collectFromGitRepo 浅克隆远程 Git 仓库并提取可读源码/文档（支持令牌/密钥与账号密码认证，凭据不落盘）。
-func collectFromGitRepo(ctx context.Context, rawURL, branch, username, password, token string) (*CollectSummary, error) {
+// collectFromGitRepo 克隆远程 Git 仓库并按模式提取提交历史（commits）、当前源码（snapshot）或两者合并（both）。
+// 支持令牌/密钥与账号密码认证，凭据仅内存透传不落盘。
+func collectFromGitRepo(
+	ctx context.Context,
+	rawURL, branch, username, password, token, gitMode string,
+	gitMaxCommits int,
+) (*CollectSummary, error) {
 	repoURL, err := validateRemoteHTTPURL(rawURL, "Git 仓库地址")
 	if err != nil {
 		return nil, err
@@ -216,6 +221,9 @@ func collectFromGitRepo(ctx context.Context, rawURL, branch, username, password,
 	if cleanBranch != "" && (!revisionPattern.MatchString(cleanBranch) || strings.HasPrefix(cleanBranch, "-") || strings.Contains(cleanBranch, "..")) {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "Git 分支名格式无效")
 	}
+
+	mode := normalizeGitMode(gitMode)
+	maxCommits := normalizeGitMaxCommits(gitMaxCommits)
 
 	authHeader, secrets, err := buildGitBasicAuthHeader(username, password, token)
 	if err != nil {
@@ -232,10 +240,15 @@ func collectFromGitRepo(ctx context.Context, rawURL, branch, username, password,
 	}
 	defer os.RemoveAll(tmpDir)
 
-	cloneCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	cloneCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
 
-	args := []string{"clone", "--depth", "1", "--single-branch"}
+	// 仅抓取快照时 --depth 1 提速；需要提交历史时拉取最近 maxCommits+20 条（预留过滤 merge 提交的余量）。
+	cloneDepth := "1"
+	if mode == GitModeCommits || mode == GitModeBoth {
+		cloneDepth = fmt.Sprintf("%d", maxCommits+20)
+	}
+	args := []string{"clone", "--depth", cloneDepth, "--single-branch"}
 	if cleanBranch != "" {
 		args = append(args, "--branch", cleanBranch)
 	}
@@ -262,7 +275,44 @@ func collectFromGitRepo(ctx context.Context, rawURL, branch, username, password,
 		return nil, gerror.NewCodef(gcode.CodeOperationFailed, "克隆 Git 仓库失败: %s", truncateText(errText, 240))
 	}
 
-	return collectFromDirectory(tmpDir)
+	switch mode {
+	case GitModeSnapshot:
+		return collectFromDirectory(tmpDir)
+	case GitModeCommits:
+		commitDocs, skipped, extErr := extractGitCommitDocs(cloneCtx, tmpDir, maxCommits)
+		if extErr != nil {
+			return nil, extErr
+		}
+		if len(commitDocs) == 0 {
+			return nil, gerror.NewCode(
+				gcode.CodeInvalidParameter,
+				"未提取到有效代码提交历史（可能均为初始化大提交、合并提交或锁文件变动），请切换为「当前源码快照」模式采集",
+			)
+		}
+		return finalizeCollectSummary(commitDocs, skipped)
+	default: // GitModeBoth：同时采集有效提交历史与当前源码快照
+		commitDocs, commitSkipped, extErr := extractGitCommitDocs(cloneCtx, tmpDir, maxCommits)
+		if extErr != nil {
+			return nil, extErr
+		}
+		snapSummary, snapErr := collectFromDirectory(tmpDir)
+		var combined []SourceDoc
+		totalSkipped := commitSkipped
+		combined = append(combined, commitDocs...)
+		if snapErr == nil && snapSummary != nil {
+			totalSkipped += snapSummary.SkippedFiles
+			remain := maxIngestFiles - len(combined)
+			if remain > 0 {
+				if len(snapSummary.Docs) > remain {
+					combined = append(combined, snapSummary.Docs[:remain]...)
+					totalSkipped += len(snapSummary.Docs) - remain
+				} else {
+					combined = append(combined, snapSummary.Docs...)
+				}
+			}
+		}
+		return finalizeCollectSummary(combined, totalSkipped)
+	}
 }
 
 // collectFromDirectory 递归扫描目录并提取有效源码与文本文档。

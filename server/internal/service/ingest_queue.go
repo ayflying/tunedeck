@@ -100,7 +100,36 @@ func (s *IngestService) StartConvert(ctx context.Context, userID int64, sessionI
 		sysPrompt = sess.SystemPrompt
 	}
 
+	useAI := sess.UseAI
+	if in.UseAI != nil {
+		useAI = *in.UseAI
+	}
+
 	directNorm, directFmt, directCnt, directPreview, isDirectSFT := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
+	// 若是 SFT 且用户选择了「免 AI 零成本直出」（或未配置 AI 但有 Git Commit 历史），直接由提交记录组装标准 messages。
+	if stage == "sft" && !isDirectSFT && sess.CommitCount > 0 && (!useAI || s.ai == nil || !s.ai.IsConfigured(ctx)) {
+		var buf bytes.Buffer
+		preview := make([]json.RawMessage, 0, 3)
+		cnt := 0
+		for _, ch := range sess.Chunks {
+			if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
+				buf.Write(raw)
+				buf.WriteByte('\n')
+				cnt++
+				if len(preview) < 3 {
+					preview = append(preview, raw)
+				}
+			}
+		}
+		if cnt > 0 {
+			directNorm = buf.Bytes()
+			directFmt = "messages"
+			directCnt = cnt
+			directPreview = preview
+			isDirectSFT = true
+		}
+	}
+
 	if stage == "sft" && !isDirectSFT && (s.ai == nil || !s.ai.IsConfigured(ctx)) {
 		return nil, gerror.NewCode(
 			gcode.CodeInvalidOperation,

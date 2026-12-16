@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ingestApi } from '@/api/endpoints'
 import { formatTime } from '@/api/http'
-import type { IngestAnalysis, IngestSourceType, IngestTask } from '@/types/api'
+import type { GitCollectMode, IngestAnalysis, IngestSourceType, IngestTask } from '@/types/api'
 
 const emit = defineEmits<{
   imported: []
@@ -18,6 +18,8 @@ const form = reactive({
   gitUsername: '',
   gitPassword: '',
   gitToken: '',
+  gitMode: 'commits' as GitCollectMode,
+  gitMaxCommits: 200,
   webUrls: '',
 })
 const selectedFiles = ref<File[]>([])
@@ -30,6 +32,7 @@ const errorMsg = ref('')
 // 当前 AI 分析与试转预览结果（支持用户手动纠正）
 const analysis = ref<IngestAnalysis | null>(null)
 const editStage = ref<'sft' | 'pt'>('sft')
+const editUseAi = ref(true)
 const editName = ref('')
 const editInstruction = ref('')
 const editSystemPrompt = ref('')
@@ -88,6 +91,8 @@ async function handleAnalyze() {
       gitUsername: gitAuthMode.value === 'password' ? form.gitUsername.trim() : '',
       gitPassword: gitAuthMode.value === 'password' ? form.gitPassword.trim() : '',
       gitToken: gitAuthMode.value === 'token' ? form.gitToken.trim() : '',
+      gitMode: sourceType.value === 'git' ? form.gitMode : undefined,
+      gitMaxCommits: sourceType.value === 'git' ? form.gitMaxCommits : undefined,
       webUrls: form.webUrls.trim(),
       files: sourceType.value === 'files' ? selectedFiles.value : undefined,
     })
@@ -102,15 +107,19 @@ async function handleAnalyze() {
 function applyAnalysis(data: IngestAnalysis) {
   analysis.value = data
   editStage.value = data.recommendedStage === 'pt' ? 'pt' : 'sft'
+  editUseAi.value = data.useAi
   editName.value = data.name
   editInstruction.value = data.instruction
   editSystemPrompt.value = data.systemPrompt
 }
 
-async function handleRePreview(targetStage?: 'sft' | 'pt') {
+async function handleRePreview(targetStage?: 'sft' | 'pt', targetUseAi?: boolean) {
   if (!analysis.value) return
   if (targetStage) {
     editStage.value = targetStage
+  }
+  if (typeof targetUseAi === 'boolean') {
+    editUseAi.value = targetUseAi
   }
   errorMsg.value = ''
   previewing.value = true
@@ -119,6 +128,7 @@ async function handleRePreview(targetStage?: 'sft' | 'pt') {
       stage: editStage.value,
       instruction: editInstruction.value.trim(),
       systemPrompt: editSystemPrompt.value.trim(),
+      useAi: editUseAi.value,
     })
     applyAnalysis(res.analysis)
   } catch (err) {
@@ -138,6 +148,7 @@ async function handleStartConvert() {
       stage: editStage.value,
       instruction: editInstruction.value.trim(),
       systemPrompt: editSystemPrompt.value.trim(),
+      useAi: editUseAi.value,
     })
     activeIdsBefore.add(res.task.id)
     expandedLogTaskId.value = res.task.id
@@ -396,6 +407,30 @@ onUnmounted(() => {
             placeholder="填写私有仓库个人访问令牌（Personal Access Token）"
           />
         </div>
+
+        <div class="grid-2" style="margin-top: 12px">
+          <div>
+            <label class="field-label" for="ing-git-mode">采集内容模式</label>
+            <select id="ing-git-mode" v-model="form.gitMode" class="select">
+              <option value="commits">挖掘 Git 提交历史（Commit + Diff → SFT，推荐学改代码/修 Bug）</option>
+              <option value="snapshot">仅抓取当前源码快照（适合 PT 增量预训练或按模块生成问答）</option>
+              <option value="both">源码快照 + 最近提交历史一起抓取</option>
+            </select>
+          </div>
+          <div v-if="form.gitMode !== 'snapshot'">
+            <label class="field-label" for="ing-git-max">最多挖掘最近提交条数（自动跳过合并与锁文件提交）</label>
+            <select id="ing-git-max" v-model.number="form.gitMaxCommits" class="select mono">
+              <option :value="50">最近 50 条提交</option>
+              <option :value="100">最近 100 条提交</option>
+              <option :value="200">最近 200 条提交（推荐）</option>
+              <option :value="500">最近 500 条提交</option>
+            </select>
+          </div>
+          <div v-else>
+            <label class="field-label" for="ing-git-name">数据集名称（选填）</label>
+            <input id="ing-git-name" v-model="form.name" class="input" placeholder="留空自动使用仓库名" />
+          </div>
+        </div>
       </div>
 
       <div v-else class="grid-url">
@@ -501,6 +536,30 @@ onUnmounted(() => {
         <div v-if="editStage === 'sft'">
           <label class="field-label" for="rev-sys">系统角色提示词（System Prompt，可修改）</label>
           <input id="rev-sys" v-model="editSystemPrompt" class="input" />
+        </div>
+      </div>
+
+      <div v-if="editStage === 'sft' && analysis.supportsDirectSft" class="commit-mode-bar">
+        <span class="hint" style="margin: 0">检测到 {{ analysis.commitCount }} 条 Git 提交记录，SFT 生成方式：</span>
+        <div class="source-tabs">
+          <button
+            type="button"
+            class="tab-btn"
+            :class="{ active: editUseAi }"
+            :disabled="previewing"
+            @click="handleRePreview('sft', true)"
+          >
+            AI 润色升级（扩写需求与思路，效果最好）
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            :class="{ active: !editUseAi }"
+            :disabled="previewing"
+            @click="handleRePreview('sft', false)"
+          >
+            免 AI 零成本直出（直接用 Commit + Diff，秒级入库）
+          </button>
         </div>
       </div>
 
@@ -809,6 +868,18 @@ onUnmounted(() => {
 .repreview-row {
   display: flex;
   gap: 8px;
+}
+
+.commit-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
 }
 
 .preview-wrap {

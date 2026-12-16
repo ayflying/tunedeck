@@ -60,10 +60,12 @@ func (c *IngestController) Analyze(ctx context.Context, req *datasetv1.AnalyzeIn
 		Instruction: req.Instruction,
 		GitURL:      req.GitURL,
 		GitBranch:   req.GitBranch,
-		GitUsername: req.GitUsername,
-		GitPassword: req.GitPassword,
-		GitToken:    req.GitToken,
-		WebURLs:     req.WebURLs,
+		GitUsername:   req.GitUsername,
+		GitPassword:   req.GitPassword,
+		GitToken:      req.GitToken,
+		GitMode:       req.GitMode,
+		GitMaxCommits: req.GitMaxCommits,
+		WebURLs:       req.WebURLs,
 		Files:       uploaded,
 	})
 	if err != nil {
@@ -81,6 +83,7 @@ func (c *IngestController) RePreview(ctx context.Context, req *datasetv1.RePrevi
 		Stage:        req.Stage,
 		Instruction:  req.Instruction,
 		SystemPrompt: req.SystemPrompt,
+		UseAI:        req.UseAI,
 	})
 	if err != nil {
 		return nil, err
@@ -98,6 +101,7 @@ func (c *IngestController) StartConvert(ctx context.Context, req *datasetv1.Star
 		Stage:        req.Stage,
 		Instruction:  req.Instruction,
 		SystemPrompt: req.SystemPrompt,
+		UseAI:        req.UseAI,
 	})
 	if err != nil {
 		return nil, err

@@ -13,10 +13,12 @@ type AnalyzeIngestReq struct {
 	Instruction string `json:"instruction" dc:"可选，用户自然语言说明（告诉 AI 想让模型学什么）"`
 	GitURL      string `json:"gitUrl" dc:"来源为 git 时的仓库 http/https 地址"`
 	GitBranch   string `json:"gitBranch" dc:"可选，Git 分支名"`
-	GitUsername string `json:"gitUsername" dc:"可选，私有仓库登录账号（与密码或令牌配合使用，不落盘）"`
-	GitPassword string `json:"gitPassword" dc:"可选，私有仓库登录密码（不落盘）"`
-	GitToken    string `json:"gitToken" dc:"可选，私有仓库访问令牌/密钥（不落盘）"`
-	WebURLs     string `json:"webUrls" dc:"来源为 urls 时的网页链接（每行一个）"`
+	GitUsername   string `json:"gitUsername" dc:"可选，私有仓库登录账号（与密码或令牌配合使用，不落盘）"`
+	GitPassword   string `json:"gitPassword" dc:"可选，私有仓库登录密码（不落盘）"`
+	GitToken      string `json:"gitToken" dc:"可选，私有仓库访问令牌/密钥（不落盘）"`
+	GitMode       string `json:"gitMode" d:"commits" dc:"Git 采集模式：commits（提交历史转 SFT）/ snapshot（当前源码快照）/ both（两者合并）"`
+	GitMaxCommits int    `json:"gitMaxCommits" d:"200" dc:"挖掘最近多少条 Git 提交记录（10~500）"`
+	WebURLs       string `json:"webUrls" dc:"来源为 urls 时的网页链接（每行一个）"`
 }
 
 type AnalyzeIngestRes struct {
@@ -29,6 +31,7 @@ type RePreviewIngestReq struct {
 	Stage        string `json:"stage" v:"required#请选择训练模式（sft 或 pt）"`
 	Instruction  string `json:"instruction"`
 	SystemPrompt string `json:"systemPrompt"`
+	UseAI        *bool  `json:"useAi" dc:"可选，SFT 模式下是否由 AI 润色；设为 false 可从 Git 提交记录零成本直出"`
 }
 
 type StartConvertIngestReq struct {
@@ -38,6 +41,7 @@ type StartConvertIngestReq struct {
 	Stage        string `json:"stage"`
 	Instruction  string `json:"instruction"`
 	SystemPrompt string `json:"systemPrompt"`
+	UseAI        *bool  `json:"useAi" dc:"可选，SFT 模式下是否由 AI 润色；设为 false 可从 Git 提交记录零成本直出"`
 }
 
 type IngestTaskRes struct {

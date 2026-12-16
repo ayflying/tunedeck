@@ -26,6 +26,19 @@ func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
 	chunks := make([]SourceChunk, 0, len(docs))
 
 	for _, doc := range docs {
+		if len(chunks) >= maxChunksPerImport {
+			return chunks
+		}
+		// Git 提交记录本身已是高度凝练的“需求 + Diff”单元，尽量保持完整单块不拆碎。
+		if doc.Kind == "commit" {
+			chunks = append(chunks, SourceChunk{
+				Index:      len(chunks),
+				SourcePath: doc.Path,
+				Kind:       doc.Kind,
+				Content:    strings.TrimSpace(truncateText(doc.Content, 6000)),
+			})
+			continue
+		}
 		header := formatSourceHeader(doc)
 		bodyParts := splitByLinesWithBudget(doc.Content, targetChars)
 		for partIdx, part := range bodyParts {

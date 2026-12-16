@@ -202,6 +202,7 @@ export interface AIProviderView {
 }
 
 export type IngestSourceType = 'files' | 'git' | 'urls'
+export type GitCollectMode = 'commits' | 'snapshot' | 'both'
 
 export interface IngestAnalysis {
   sessionId: string
@@ -212,9 +213,12 @@ export interface IngestAnalysis {
   skippedFiles: number
   totalChars: number
   totalChunks: number
+  commitCount: number
   samplePaths: string[]
   dominantKind: string
   aiUsed: boolean
+  useAi: boolean
+  supportsDirectSft: boolean
   recommendedStage: 'sft' | 'pt'
   reason: string
   systemPrompt: string

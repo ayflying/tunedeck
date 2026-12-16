@@ -23,35 +23,40 @@ type AnalyzeIngestInput struct {
 	Name        string
 	SourceType  string // files / git / urls
 	Instruction string
-	GitURL      string
-	GitBranch   string
-	GitUsername string
-	GitPassword string
-	GitToken    string
-	WebURLs     string
-	Files       []UploadedSourceFile
+	GitURL        string
+	GitBranch     string
+	GitUsername   string
+	GitPassword   string
+	GitToken      string
+	GitMode       string // commits / snapshot / both
+	GitMaxCommits int
+	WebURLs       string
+	Files         []UploadedSourceFile
 }
 
 // IngestAnalysisView 返回给前端的 AI 识别结果与试转预览，允许用户手动纠正后再全量生成。
 type IngestAnalysisView struct {
-	SessionID        string            `json:"sessionId"`
-	Name             string            `json:"name"`
-	SourceType       string            `json:"sourceType"`
-	SourceLabel      string            `json:"sourceLabel"`
-	TotalFiles       int               `json:"totalFiles"`
-	SkippedFiles     int               `json:"skippedFiles"`
-	TotalChars       int               `json:"totalChars"`
-	TotalChunks      int               `json:"totalChunks"`
-	SamplePaths      []string          `json:"samplePaths"`
-	DominantKind     string            `json:"dominantKind"`
-	AIUsed           bool              `json:"aiUsed"`
-	RecommendedStage string            `json:"recommendedStage"` // sft / pt
-	Reason           string            `json:"reason"`
-	SystemPrompt     string            `json:"systemPrompt"`
-	Instruction      string            `json:"instruction"`
-	EstimatedSamples int               `json:"estimatedSamples"`
-	PreviewSamples   []json.RawMessage `json:"previewSamples"`
-	PreviewWarning   string            `json:"previewWarning,omitempty"`
+	SessionID         string            `json:"sessionId"`
+	Name              string            `json:"name"`
+	SourceType        string            `json:"sourceType"`
+	SourceLabel       string            `json:"sourceLabel"`
+	TotalFiles        int               `json:"totalFiles"`
+	SkippedFiles      int               `json:"skippedFiles"`
+	TotalChars        int               `json:"totalChars"`
+	TotalChunks       int               `json:"totalChunks"`
+	CommitCount       int               `json:"commitCount"`
+	SamplePaths       []string          `json:"samplePaths"`
+	DominantKind      string            `json:"dominantKind"`
+	AIUsed            bool              `json:"aiUsed"`
+	UseAI             bool              `json:"useAi"`
+	SupportsDirectSFT bool              `json:"supportsDirectSft"`
+	RecommendedStage  string            `json:"recommendedStage"` // sft / pt
+	Reason            string            `json:"reason"`
+	SystemPrompt      string            `json:"systemPrompt"`
+	Instruction       string            `json:"instruction"`
+	EstimatedSamples  int               `json:"estimatedSamples"`
+	PreviewSamples    []json.RawMessage `json:"previewSamples"`
+	PreviewWarning    string            `json:"previewWarning,omitempty"`
 }
 
 // RePreviewInput 表示用户在界面上手动纠正模式、修改提示词或说明后重新试转预览的参数。
@@ -59,6 +64,7 @@ type RePreviewInput struct {
 	Stage        string
 	Instruction  string
 	SystemPrompt string
+	UseAI        *bool
 }
 
 // StartConvertInput 表示用户确认方案后发起全量转换的参数。
@@ -67,6 +73,7 @@ type StartConvertInput struct {
 	Stage        string
 	Instruction  string
 	SystemPrompt string
+	UseAI        *bool
 }
 
 // IngestTaskSnapshot 描述一个异步资料格式化任务的实时进度与日志。
@@ -91,17 +98,19 @@ type IngestTaskSnapshot struct {
 }
 
 type ingestSession struct {
-	ID          string
-	UserID      int64
-	Name        string
-	SourceType  string
-	SourceLabel string
-	Summary     *CollectSummary
-	Chunks      []SourceChunk
-	Instruction string
+	ID           string
+	UserID       int64
+	Name         string
+	SourceType   string
+	SourceLabel  string
+	Summary      *CollectSummary
+	Chunks       []SourceChunk
+	CommitCount  int
+	Instruction  string
 	SystemPrompt string
-	Stage       string
-	CreatedAt   time.Time
+	Stage        string
+	UseAI        bool
+	CreatedAt    time.Time
 }
 
 // IngestService 负责多来源资料采集、AI 智能分类推荐、试转预览以及持久化队列异步入库。
@@ -157,10 +166,22 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 			defaultName = strings.TrimSuffix(path.Base(strings.ReplaceAll(in.Files[0].Filename, "\\", "/")), path.Ext(in.Files[0].Filename))
 		}
 	case "git":
-		summary, err = collectFromGitRepo(ctx, in.GitURL, in.GitBranch, in.GitUsername, in.GitPassword, in.GitToken)
+		gitMode := normalizeGitMode(in.GitMode)
+		summary, err = collectFromGitRepo(
+			ctx, in.GitURL, in.GitBranch, in.GitUsername, in.GitPassword, in.GitToken,
+			gitMode, in.GitMaxCommits,
+		)
 		if err == nil {
-			sourceLabel = strings.TrimSpace(in.GitURL)
+			modeLabel := map[string]string{
+				GitModeCommits:  "提交历史",
+				GitModeSnapshot: "源码快照",
+				GitModeBoth:     "源码+提交历史",
+			}[gitMode]
+			sourceLabel = fmt.Sprintf("%s（%s）", strings.TrimSpace(in.GitURL), modeLabel)
 			defaultName = guessRepoName(in.GitURL)
+			if gitMode == GitModeCommits {
+				defaultName += "-commits"
+			}
 		}
 	case "urls":
 		summary, err = collectFromWebURLs(ctx, []string{in.WebURLs}, s.webCli)
@@ -189,7 +210,15 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 	}
 
 	instruction := strings.TrimSpace(in.Instruction)
-	stage, reason, sysPrompt, aiUsed := s.classifyWithFallback(ctx, summary, chunks, instruction)
+	commitCount := countCommitChunks(chunks)
+	aiConfigured := s.ai != nil && s.ai.IsConfigured(ctx)
+	stage, reason, sysPrompt, aiUsed := s.classifyWithFallback(ctx, summary, chunks, commitCount, instruction)
+
+	// 包含 Git 提交历史且未配置 AI 时，默认采用「免 AI 零成本从 Commit 直出 SFT」；已配置 AI 时默认 AI 润色并允许一键切换。
+	useAI := aiConfigured
+	if commitCount > 0 && !aiConfigured {
+		useAI = false
+	}
 
 	session := &ingestSession{
 		ID:           uuid.NewString(),
@@ -199,9 +228,11 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 		SourceLabel:  sourceLabel,
 		Summary:      summary,
 		Chunks:       chunks,
+		CommitCount:  commitCount,
 		Instruction:  instruction,
 		SystemPrompt: sysPrompt,
 		Stage:        stage,
+		UseAI:        useAI,
 		CreatedAt:    time.Now(),
 	}
 
@@ -210,11 +241,11 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 	s.sessions[session.ID] = session
 	s.mu.Unlock()
 
-	previews, warning := s.buildPreviewSamples(ctx, session, stage, instruction, sysPrompt)
-	return s.toAnalysisView(session, stage, reason, sysPrompt, instruction, aiUsed, previews, warning), nil
+	previews, warning := s.buildPreviewSamples(ctx, session, stage, instruction, sysPrompt, useAI)
+	return s.toAnalysisView(session, stage, reason, sysPrompt, instruction, aiUsed, useAI, previews, warning), nil
 }
 
-// RePreview 允许用户手动纠正训练模式（SFT <-> PT）或修改要求/系统提示词，立即重新试转 3 条预览。
+// RePreview 允许用户手动纠正训练模式（SFT <-> PT）、切换 AI 润色/免 AI 直出或修改要求，立即重新试转 3 条预览。
 func (s *IngestService) RePreview(ctx context.Context, userID int64, sessionID string, in RePreviewInput) (*IngestAnalysisView, error) {
 	sess, err := s.getSessionForUser(userID, sessionID)
 	if err != nil {
@@ -227,31 +258,47 @@ func (s *IngestService) RePreview(ctx context.Context, userID int64, sessionID s
 	if sysPrompt == "" {
 		sysPrompt = sess.SystemPrompt
 	}
+	useAI := sess.UseAI
+	if in.UseAI != nil {
+		useAI = *in.UseAI
+	}
 
 	s.mu.Lock()
 	sess.Stage = stage
 	sess.Instruction = instruction
 	sess.SystemPrompt = sysPrompt
+	sess.UseAI = useAI
 	s.mu.Unlock()
 
-	previews, warning := s.buildPreviewSamples(ctx, sess, stage, instruction, sysPrompt)
+	previews, warning := s.buildPreviewSamples(ctx, sess, stage, instruction, sysPrompt, useAI)
 	reason := "已按你的手动选择调整训练模式与预览效果，确认无误后可点击开始全量生成。"
 	if stage == "pt" {
 		reason = "当前为 PT（增量预训练）模式：完整保留原文与文件路径头，零 Token 消耗、秒级生成。"
+	} else if !useAI && sess.CommitCount > 0 {
+		reason = fmt.Sprintf("当前为 SFT 免 AI 直出模式：直接将 %d 条 Git 提交说明与代码 Diff 转为标准对话微调样本，零 Token 消耗、秒级入库。", sess.CommitCount)
 	}
-	return s.toAnalysisView(sess, stage, reason, sysPrompt, instruction, s.ai != nil && s.ai.IsConfigured(ctx), previews, warning), nil
+	return s.toAnalysisView(sess, stage, reason, sysPrompt, instruction, s.ai != nil && s.ai.IsConfigured(ctx), useAI, previews, warning), nil
 }
 
-// classifyWithFallback 优先用 AI 根据用户那段话 + 内容抽样判断 SFT/PT；未配置 AI 时使用本地规则降级。
+// classifyWithFallback 优先识别 Git 提交历史或调用 AI 判断 SFT/PT；未配置 AI 时使用本地规则降级。
 func (s *IngestService) classifyWithFallback(
 	ctx context.Context,
 	summary *CollectSummary,
 	chunks []SourceChunk,
+	commitCount int,
 	instruction string,
 ) (stage, reason, sysPrompt string, aiUsed bool) {
 	// 如果本身已经是标准对话/指令数据集且用户没要求特别改写，直接识别为 SFT 免调 AI。
 	if _, fmtName, _, _, ok := tryDetectDirectStandardSFT(summary.Docs, instruction); ok {
 		return "sft", fmt.Sprintf("检测到上传内容已是标准 %s 训练格式，可直接用于 SFT（指令微调），无需额外消耗 AI Token。", fmtName), "", false
+	}
+
+	// 采集内容以 Git 提交历史为主时，天然属于「需求 -> 代码改动」的 SFT 任务微调数据，不应错判为 PT。
+	if commitCount > 0 && (summary.DominantKind == "commit" || commitCount*2 >= len(chunks)) {
+		if s.ai != nil && s.ai.IsConfigured(ctx) {
+			return "sft", fmt.Sprintf("已挖掘到 %d 条有效 Git 提交记录（含提交说明与代码 Diff），天然适合 SFT（指令微调）：默认由 AI 润色为高质量开发问答对，也可切换「免 AI 零成本直出」。", commitCount), commitDefaultSysPrompt, false
+		}
+		return "sft", fmt.Sprintf("已挖掘到 %d 条有效 Git 提交记录（含提交说明与代码 Diff），天然适合 SFT（指令微调）：未配置 AI 也能直接零 Token 转为标准 messages 训练样本。", commitCount), commitDefaultSysPrompt, false
 	}
 
 	if s.ai == nil || !s.ai.IsConfigured(ctx) {
@@ -323,6 +370,7 @@ func (s *IngestService) buildPreviewSamples(
 	ctx context.Context,
 	sess *ingestSession,
 	stage, instruction, sysPrompt string,
+	useAI bool,
 ) ([]json.RawMessage, string) {
 	if stage == "pt" {
 		previews := make([]json.RawMessage, 0, 3)
@@ -337,7 +385,33 @@ func (s *IngestService) buildPreviewSamples(
 		return directPreview, ""
 	}
 
+	// 免 AI 零成本直出：直接将 Git 提交记录转为标准 messages 预览。
+	if !useAI && sess.CommitCount > 0 {
+		previews := make([]json.RawMessage, 0, 3)
+		for _, ch := range sess.Chunks {
+			if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
+				previews = append(previews, raw)
+				if len(previews) >= 3 {
+					break
+				}
+			}
+		}
+		return previews, ""
+	}
+
 	if s.ai == nil || !s.ai.IsConfigured(ctx) {
+		if sess.CommitCount > 0 {
+			previews := make([]json.RawMessage, 0, 3)
+			for _, ch := range sess.Chunks {
+				if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
+					previews = append(previews, raw)
+					if len(previews) >= 3 {
+						break
+					}
+				}
+			}
+			return previews, ""
+		}
 		return []json.RawMessage{}, "未配置 OpenAI 兼容接口，暂无法生成 SFT 试转预览；请先配置接口或切为 PT 模式。"
 	}
 
@@ -374,7 +448,9 @@ func (s *IngestService) synthesizeChunkSFT(
 	}
 
 	codeRule := ""
-	if chunk.Kind == "code" {
+	if chunk.Kind == "commit" {
+		codeRule = "\n- 当前片段是一条真实的 Git 提交记录（含 Commit Subject/Description、改动文件与 Unified Diff）：请把提交说明扩写为清晰的真实开发需求或缺陷排查问题描述作为 user，在 assistant 中简述定位/设计思路并忠实给出原 Diff 对应的规范代码改动，严禁凭空编造原 Diff 中不存在的字段或接口。"
+	} else if chunk.Kind == "code" {
 		codeRule = "\n- 当前片段是源码：请基于真实代码反推具体的开发需求、代码审查或故障排查问题作为 user，assistant 中给出的代码必须忠实于原片段的写法、字段名与架构，严禁凭空编造不存在的 API。"
 	}
 
@@ -498,37 +574,54 @@ func (s *IngestService) pruneExpiredSessionsLocked() {
 func (s *IngestService) toAnalysisView(
 	sess *ingestSession,
 	stage, reason, sysPrompt, instruction string,
-	aiUsed bool,
+	aiUsed, useAI bool,
 	previews []json.RawMessage,
 	warning string,
 ) *IngestAnalysisView {
 	est := len(sess.Chunks)
 	if stage == "sft" {
-		est = len(sess.Chunks) * 2
+		if !useAI && sess.CommitCount > 0 {
+			est = sess.CommitCount
+		} else {
+			est = len(sess.Chunks) * 2
+		}
 	}
 	if previews == nil {
 		previews = []json.RawMessage{}
 	}
 	return &IngestAnalysisView{
-		SessionID:        sess.ID,
-		Name:             sess.Name,
-		SourceType:       sess.SourceType,
-		SourceLabel:      sess.SourceLabel,
-		TotalFiles:       sess.Summary.TotalFiles,
-		SkippedFiles:     sess.Summary.SkippedFiles,
-		TotalChars:       sess.Summary.TotalChars,
-		TotalChunks:      len(sess.Chunks),
-		SamplePaths:      sess.Summary.SamplePaths,
-		DominantKind:     sess.Summary.DominantKind,
-		AIUsed:           aiUsed,
-		RecommendedStage: stage,
-		Reason:           reason,
-		SystemPrompt:     sysPrompt,
-		Instruction:      instruction,
-		EstimatedSamples: est,
-		PreviewSamples:   previews,
-		PreviewWarning:   warning,
+		SessionID:         sess.ID,
+		Name:              sess.Name,
+		SourceType:        sess.SourceType,
+		SourceLabel:       sess.SourceLabel,
+		TotalFiles:        sess.Summary.TotalFiles,
+		SkippedFiles:      sess.Summary.SkippedFiles,
+		TotalChars:        sess.Summary.TotalChars,
+		TotalChunks:       len(sess.Chunks),
+		CommitCount:       sess.CommitCount,
+		SamplePaths:       sess.Summary.SamplePaths,
+		DominantKind:      sess.Summary.DominantKind,
+		AIUsed:            aiUsed,
+		UseAI:             useAI,
+		SupportsDirectSFT: sess.CommitCount > 0,
+		RecommendedStage:  stage,
+		Reason:            reason,
+		SystemPrompt:      sysPrompt,
+		Instruction:       instruction,
+		EstimatedSamples:  est,
+		PreviewSamples:    previews,
+		PreviewWarning:    warning,
 	}
+}
+
+func countCommitChunks(chunks []SourceChunk) int {
+	n := 0
+	for _, ch := range chunks {
+		if ch.Kind == "commit" {
+			n++
+		}
+	}
+	return n
 }
 
 func normalizeStage(input, fallback string) string {

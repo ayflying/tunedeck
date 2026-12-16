@@ -9,6 +9,7 @@ import type {
   CreateExportPayload,
   DashboardData,
   Dataset,
+  GitCollectMode,
   IngestAnalysis,
   IngestSourceType,
   IngestTask,
@@ -94,6 +95,8 @@ export interface AnalyzeIngestPayload {
   gitUsername?: string
   gitPassword?: string
   gitToken?: string
+  gitMode?: GitCollectMode
+  gitMaxCommits?: number
   webUrls?: string
   files?: File[]
 }
@@ -109,6 +112,8 @@ export const ingestApi = {
     if (payload.gitUsername) form.append('gitUsername', payload.gitUsername)
     if (payload.gitPassword) form.append('gitPassword', payload.gitPassword)
     if (payload.gitToken) form.append('gitToken', payload.gitToken)
+    if (payload.gitMode) form.append('gitMode', payload.gitMode)
+    if (payload.gitMaxCommits) form.append('gitMaxCommits', String(payload.gitMaxCommits))
     if (payload.webUrls) form.append('webUrls', payload.webUrls)
     if (payload.files) {
       for (const f of payload.files) {
@@ -122,7 +127,7 @@ export const ingestApi = {
   },
   rePreview: (
     sessionId: string,
-    payload: { stage: 'sft' | 'pt'; instruction: string; systemPrompt: string },
+    payload: { stage: 'sft' | 'pt'; instruction: string; systemPrompt: string; useAi?: boolean },
   ) =>
     request<{ analysis: IngestAnalysis }>(
       `/datasets/ingest/${encodeURIComponent(sessionId)}/preview`,
@@ -133,7 +138,7 @@ export const ingestApi = {
     ),
   startConvert: (
     sessionId: string,
-    payload: { name: string; stage: 'sft' | 'pt'; instruction: string; systemPrompt: string },
+    payload: { name: string; stage: 'sft' | 'pt'; instruction: string; systemPrompt: string; useAi?: boolean },
   ) =>
     request<{ task: IngestTask }>(`/datasets/ingest/${encodeURIComponent(sessionId)}/convert`, {
       method: 'POST',
