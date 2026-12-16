@@ -36,6 +36,7 @@ class TestTrainerJobRunner(unittest.TestCase):
         yaml_text = render_train_yaml(payload, Path("/work/jobs/1/dataset"), "ds_1", Path("/output/u1/j1"))
         self.assertIn("lora_rank: 32", yaml_text)
         self.assertIn("quantization_bit: 4", yaml_text)
+        self.assertIn("trust_remote_code: true", yaml_text)
         self.assertIn('model_name_or_path: "/models/qwen3-8b"', yaml_text)
         self.assertIn('template: "qwen3"', yaml_text)
 

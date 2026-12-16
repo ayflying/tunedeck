@@ -66,7 +66,7 @@ func TestNormalizeHyperparamsAndTemplate(t *testing.T) {
 	if hp.LoraAlpha != 64 || hp.NumTrainEpochs != 3 || hp.CutoffLen != 2048 {
 		t.Fatalf("超参数默认值兜底异常: %+v", hp)
 	}
-	if guessTemplate("qwen3-8b") != "qwen3" || guessTemplate("Llama-3-8B") != "llama3" {
+	if guessTemplate("Qwen3.5-9B-RANA-abliterated") != "qwen3_5" || guessTemplate("qwen3-8b") != "qwen3" || guessTemplate("Llama-3-8B") != "llama3" {
 		t.Fatalf("模板推断结果异常")
 	}
 

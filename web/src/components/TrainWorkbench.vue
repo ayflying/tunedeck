@@ -305,16 +305,25 @@ onUnmounted(stopPolling)
         </div>
 
         <div v-if="form.stage === 'sft'">
-          <label class="field-label" for="job-template">对话模板</label>
-          <select id="job-template" v-model="form.template" class="select">
-            <option value="qwen3">qwen3</option>
-            <option value="qwen">qwen</option>
-            <option value="llama3">llama3</option>
-            <option value="deepseek">deepseek</option>
-            <option value="mistral">mistral</option>
-            <option value="gemma">gemma</option>
-            <option value="default">default</option>
-          </select>
+          <label class="field-label" for="job-template">对话模板（可下拉选择或手输）</label>
+          <input
+            id="job-template"
+            v-model="form.template"
+            class="input mono"
+            list="template-options"
+            placeholder="例如 qwen3_5 / qwen3 / llama3"
+          />
+          <datalist id="template-options">
+            <option value="qwen3_5" />
+            <option value="qwen3_5_nothink" />
+            <option value="qwen3" />
+            <option value="qwen" />
+            <option value="llama3" />
+            <option value="deepseek" />
+            <option value="mistral" />
+            <option value="gemma" />
+            <option value="default" />
+          </datalist>
         </div>
 
         <div>

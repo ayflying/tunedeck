@@ -118,6 +118,7 @@ def render_train_yaml(
 
     lines = [
         f"model_name_or_path: {json.dumps(payload['modelPath'])}",
+        "trust_remote_code: true",
         f"stage: {json.dumps(stage)}",
         "do_train: true",
         f"finetuning_type: {json.dumps(payload.get('finetuningType') or 'lora')}",

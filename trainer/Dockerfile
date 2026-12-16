@@ -9,13 +9,14 @@ ARG LLAMA_CPP_TAG=b13331
 
 WORKDIR /app/trainer
 
-# 1. 先装核心训练依赖，保持该大层稳定以便跨构建命中 registry 缓存
+# 1. 先装核心训练依赖（LLaMA-Factory >= 0.9.5 + Transformers >= 5.0 向下兼容旧模型并原生支持 Qwen3.5），
+#    保持该大层稳定以便跨构建命中 registry 缓存
 RUN if [ "$INSTALL_LLAMAFACTORY" = "true" ]; then \
       python3 -m venv --system-site-packages /opt/tunedeck-venv && \
       /opt/tunedeck-venv/bin/pip install --no-cache-dir -i "$PIP_INDEX_URL" \
-        "transformers>=4.51.0,<5.0.0" "peft>=0.15.0" "trl>=0.11.0,<0.24.0" \
-        "datasets>=3.6.0,<4.1.0" "accelerate>=1.5.0" "bitsandbytes>=0.45.0" \
-        "scipy" "sentencepiece" "tiktoken" "llamafactory" "modelscope"; \
+        "llamafactory>=0.9.5" "transformers>=5.0.0" "bitsandbytes>=0.45.0" \
+        "scipy" "sentencepiece" "tiktoken" "pillow" "modelscope" && \
+      /opt/tunedeck-venv/bin/python -c "import llamafactory, transformers, peft, bitsandbytes; print('TuneDeck Trainer deps OK -> llamafactory:', llamafactory.__version__, 'transformers:', transformers.__version__, 'peft:', peft.__version__)"; \
     fi
 
 # 2. 轻量集成 llama.cpp 官方预编译量化工具（llama-quantize）与 convert_hf_to_gguf.py，

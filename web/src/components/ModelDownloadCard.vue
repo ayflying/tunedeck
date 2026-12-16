@@ -12,12 +12,13 @@ const emit = defineEmits<{
   completed: []
 }>()
 
-// 常见开源微调底座快捷预设（ModelScope 与 HuggingFace 同名仓库）
-const PRESET_REPOS = [
-  { label: 'Qwen3-8B', repoId: 'Qwen/Qwen3-8B' },
-  { label: 'Qwen3-4B', repoId: 'Qwen/Qwen3-4B' },
-  { label: 'Qwen2.5-7B-Instruct', repoId: 'Qwen/Qwen2.5-7B-Instruct' },
-  { label: 'DeepSeek-R1-Distill-Qwen-7B', repoId: 'deepseek-ai/DeepSeek-R1-Distill-Qwen-7B' },
+// 常见开源微调底座快捷预设（点击自动填入仓库 ID 与最合适的下载源）
+const PRESET_REPOS: Array<{ label: string; repoId: string; source: ModelDownloadSource }> = [
+  { label: 'Qwen3.5-9B-RANA (无限制)', repoId: 'abliterant/Qwen3.5-9B-RANA-abliterated', source: 'hf-mirror' },
+  { label: 'Qwen3-8B-Base (纯白纸)', repoId: 'Qwen/Qwen3-8B-Base', source: 'modelscope' },
+  { label: 'Qwen3-8B', repoId: 'Qwen/Qwen3-8B', source: 'modelscope' },
+  { label: 'Qwen3-4B', repoId: 'Qwen/Qwen3-4B', source: 'modelscope' },
+  { label: 'DeepSeek-R1-Distill-Qwen-7B', repoId: 'deepseek-ai/DeepSeek-R1-Distill-Qwen-7B', source: 'modelscope' },
 ]
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -88,8 +89,9 @@ function statusClass(status: ModelDownloadTask['status']): string {
   }
 }
 
-function applyPreset(repoId: string) {
-  form.repoId = repoId
+function applyPreset(item: { repoId: string; source: ModelDownloadSource }) {
+  form.repoId = item.repoId
+  form.source = item.source
   form.localName = ''
   errorMsg.value = ''
 }
@@ -254,7 +256,7 @@ onUnmounted(() => {
           :key="item.repoId"
           type="button"
           class="preset-chip mono"
-          @click="applyPreset(item.repoId)"
+          @click="applyPreset(item)"
         >
           {{ item.label }}
         </button>

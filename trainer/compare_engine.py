@@ -142,13 +142,19 @@ class CompareEngine:
             bnb_4bit_compute_dtype=torch.bfloat16,
             bnb_4bit_use_double_quant=True,
         )
-        base_model = AutoModelForCausalLM.from_pretrained(
-            model_path,
-            quantization_config=bnb_cfg,
-            device_map="auto",
-            torch_dtype=torch.bfloat16,
-            trust_remote_code=True,
-        )
+        base_kwargs: dict[str, Any] = {
+            "quantization_config": bnb_cfg,
+            "device_map": "auto",
+            "torch_dtype": torch.bfloat16,
+            "trust_remote_code": True,
+        }
+        try:
+            base_model = AutoModelForCausalLM.from_pretrained(model_path, **base_kwargs)
+        except ValueError:
+            # 兼容 Qwen3.5 等原生多模态条件生成架构（Qwen3_5ForConditionalGeneration）
+            from transformers import AutoModelForImageTextToText
+
+            base_model = AutoModelForImageTextToText.from_pretrained(model_path, **base_kwargs)
         peft_model = PeftModel.from_pretrained(base_model, adapter_path)
         peft_model.eval()
 

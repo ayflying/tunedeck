@@ -235,6 +235,8 @@ func requireAdmin(user *model.User, action string) error {
 func guessTemplate(name string) string {
 	lower := strings.ToLower(name)
 	switch {
+	case strings.Contains(lower, "qwen3.5") || strings.Contains(lower, "qwen3_5") || strings.Contains(lower, "qwen3-5"):
+		return "qwen3_5"
 	case strings.Contains(lower, "qwen3"):
 		return "qwen3"
 	case strings.Contains(lower, "qwen"):
