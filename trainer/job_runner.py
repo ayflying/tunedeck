@@ -48,11 +48,11 @@ class JobState:
 
 
 def resolve_llamafactory_cli() -> str | None:
-    """按优先级探测可用的 llamafactory-cli，兼顾复用宿主机 /work/venv 与镜像内置环境。"""
+    """按优先级探测可用的 llamafactory-cli：优先镜像内置隔离环境，避免被宿主机旧版 /work/venv 依赖污染。"""
     candidates = [
         os.environ.get("LLAMAFACTORY_CLI", "").strip(),
-        "/work/venv/bin/llamafactory-cli",
         "/opt/tunedeck-venv/bin/llamafactory-cli",
+        "/work/venv/bin/llamafactory-cli",
         shutil.which("llamafactory-cli") or "",
     ]
     for path in candidates:

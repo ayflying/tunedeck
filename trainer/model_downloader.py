@@ -32,13 +32,13 @@ def _utc_now_iso() -> str:
 
 
 def resolve_download_python() -> str:
-    """按优先级探测带 Hub 依赖的 Python 解释器，兼顾宿主机 /work/venv 与镜像内置 venv。"""
+    """按优先级探测带 Hub 与推理/融合依赖的 Python 解释器：优先镜像内置隔离环境 /opt/tunedeck-venv。"""
     candidates = [
         os.environ.get("TUNEDECK_DOWNLOAD_PYTHON", "").strip(),
-        "/work/venv/bin/python",
-        "/work/venv/bin/python3",
         "/opt/tunedeck-venv/bin/python",
         "/opt/tunedeck-venv/bin/python3",
+        "/work/venv/bin/python",
+        "/work/venv/bin/python3",
         sys.executable,
         shutil.which("python3") or "",
         shutil.which("python") or "",
