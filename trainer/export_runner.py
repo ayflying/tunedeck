@@ -301,8 +301,8 @@ def _convert_to_gguf(cfg: dict[str, Any], hf_dir: Path, out_dir: Path) -> str:
     py_path = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{LLAMA_CPP_DIR}:{py_path}" if py_path else str(LLAMA_CPP_DIR)
 
-    # 限制量化线程数（上限 4~8），避免 CPU 满载拖慢宿主机的 Docker/Web 响应
-    nthreads = str(max(2, min(6, (os.cpu_count() or 4) // 2)))
+    # 限制量化线程数（最多占一半核心且上限 4），避免 CPU 满载拖慢宿主机的 Docker/Web 响应
+    nthreads = str(max(2, min(4, (os.cpu_count() or 4) // 2)))
 
     if quant in ("f16", "q8_0"):
         emit_progress(75, f"转换 HuggingFace 权重为 {quant.upper()} GGUF", final_name)
@@ -342,6 +342,13 @@ def _convert_to_gguf(cfg: dict[str, Any], hf_dir: Path, out_dir: Path) -> str:
 
 
 def main() -> int:
+    # 主动降低子进程 CPU 调度优先级，避免融合与量化争抢宿主机核心服务资源
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
+
     parser = argparse.ArgumentParser(description="TuneDeck LoRA 模型融合与导出子进程")
     parser.add_argument("--config", required=True, help="JSON 配置文件路径")
     args = parser.parse_args()
