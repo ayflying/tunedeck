@@ -58,7 +58,17 @@ type GetIngestTaskReq struct {
 }
 
 type CancelIngestTaskReq struct {
-	g.Meta `path:"/datasets/ingest/tasks/{id}/cancel" method:"post" tags:"智能导入" summary:"取消进行中的资料智能转换任务"`
+	g.Meta `path:"/datasets/ingest/tasks/{id}/cancel" method:"post" tags:"智能导入" summary:"取消排队中或运行中的资料智能转换任务"`
+	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
+}
+
+type ResumeIngestTaskReq struct {
+	g.Meta `path:"/datasets/ingest/tasks/{id}/resume" method:"post" tags:"智能导入" summary:"从已完成切片断点重新入队续跑资料转换任务"`
+	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
+}
+
+type DeleteIngestTaskReq struct {
+	g.Meta `path:"/datasets/ingest/tasks/{id}" method:"delete" tags:"智能导入" summary:"删除非运行中的资料转换任务（支持删除排队中任务）并清理断点文件"`
 	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
 }
 

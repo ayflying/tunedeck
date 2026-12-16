@@ -75,6 +75,18 @@ func (c *JobController) Stop(ctx context.Context, req *jobv1.StopJobReq) (*jobv1
 	return &jobv1.OKRes{OK: true}, nil
 }
 
+func (c *JobController) Resume(ctx context.Context, req *jobv1.ResumeJobReq) (*jobv1.JobRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	job, err := c.jobSvc.ResumeForUser(ctx, user.ID, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &jobv1.JobRes{Job: job}, nil
+}
+
 func (c *JobController) Delete(ctx context.Context, req *jobv1.DeleteJobReq) (*jobv1.OKRes, error) {
 	user, err := middleware.CurrentUser(ctx)
 	if err != nil {

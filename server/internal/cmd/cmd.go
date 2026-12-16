@@ -34,6 +34,7 @@ var Main = gcmd.Command{
 		var (
 			userStore     = store.NewUserStore()
 			datasetStore  = store.NewDatasetStore()
+			ingestStore   = store.NewIngestStore()
 			jobStore      = store.NewJobStore()
 			exportStore   = store.NewExportStore()
 			settingsStore = store.NewSettingsStore()
@@ -42,7 +43,7 @@ var Main = gcmd.Command{
 			authSvc      = service.NewAuthService(appCfg, userStore)
 			aiSvc        = service.NewAIService(appCfg, settingsStore)
 			datasetSvc   = service.NewDatasetService(appCfg, datasetStore)
-			ingestSvc    = service.NewIngestService(datasetSvc, aiSvc)
+			ingestSvc    = service.NewIngestService(appCfg, datasetSvc, aiSvc, ingestStore)
 			modelSvc     = service.NewModelService(appCfg, trainerCli)
 			jobSvc       = service.NewJobService(appCfg, jobStore, datasetSvc, modelSvc, trainerCli)
 			exportSvc    = service.NewExportService(appCfg, exportStore, jobSvc, trainerCli)
@@ -70,6 +71,7 @@ var Main = gcmd.Command{
 		syncCtx, cancelSync := context.WithCancel(ctx)
 		defer cancelSync()
 		go jobSvc.StartSyncLoop(syncCtx)
+		go ingestSvc.StartQueueLoop(syncCtx)
 		go exportSvc.StartSyncLoop(syncCtx)
 		go telemetrySvc.StartSampleLoop(syncCtx)
 

@@ -36,12 +36,17 @@ type GetJobReq struct {
 }
 
 type StopJobReq struct {
-	g.Meta `path:"/jobs/{id}/stop" method:"post" tags:"训练任务" summary:"停止正在运行的训练任务"`
+	g.Meta `path:"/jobs/{id}/stop" method:"post" tags:"训练任务" summary:"停止正在运行的训练任务或取消排队"`
+	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
+}
+
+type ResumeJobReq struct {
+	g.Meta `path:"/jobs/{id}/resume" method:"post" tags:"训练任务" summary:"从最新 Checkpoint 断点继续训练（空卡立即执行，忙卡进入排队）"`
 	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
 }
 
 type DeleteJobReq struct {
-	g.Meta `path:"/jobs/{id}" method:"delete" tags:"训练任务" summary:"删除已结束的训练任务与输出目录"`
+	g.Meta `path:"/jobs/{id}" method:"delete" tags:"训练任务" summary:"删除非运行中的训练任务（含排队中任务）与输出目录"`
 	ID     string `json:"id" in:"path" v:"required#缺少任务 ID"`
 }
 

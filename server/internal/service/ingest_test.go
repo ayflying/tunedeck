@@ -173,7 +173,7 @@ func TestIngestAnalyzeAndManualSwitchToPT(t *testing.T) {
 		AIBaseURL: mockLLM.URL,
 		AIModel:   "mock-model",
 	}, nil)
-	ingestSvc := NewIngestService(nil, aiSvc)
+	ingestSvc := NewIngestService(&config.AppConfig{DataDir: t.TempDir()}, nil, aiSvc, nil)
 
 	analysis, err := ingestSvc.Analyze(context.Background(), 10, AnalyzeIngestInput{
 		Name:        "后端源码集",

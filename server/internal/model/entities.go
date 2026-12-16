@@ -69,11 +69,12 @@ type TrainJob struct {
 	ModelPath       string           `json:"modelPath"`
 	DatasetID       string           `json:"datasetId"`
 	DatasetName     string           `json:"datasetName"`
-	Stage           string           `json:"stage"`
-	FinetuningType  string           `json:"finetuningType"`
-	Template        string           `json:"template"`
-	ResumeJobID     string           `json:"resumeJobId"`
-	HyperparamsJSON string           `json:"-"`
+	Stage                string           `json:"stage"`
+	FinetuningType       string           `json:"finetuningType"`
+	Template             string           `json:"template"`
+	ResumeJobID          string           `json:"resumeJobId"`
+	ResumeFromCheckpoint bool             `json:"resumeFromCheckpoint"`
+	HyperparamsJSON      string           `json:"-"`
 	Hyperparams     TrainHyperparams `json:"hyperparams"`
 	Status          string           `json:"status"`
 	Progress        float64          `json:"progress"`

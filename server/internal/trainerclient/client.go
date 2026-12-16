@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/errors/gerror"
 
 	"tunedeck/server/internal/consts"
@@ -43,11 +44,12 @@ type StartJobRequest struct {
 	DatasetFormat  string                 `json:"datasetFormat"`
 	OutputRelDir   string                 `json:"outputRelDir"`
 	LogRelPath     string                 `json:"logRelPath"`
-	Stage              string                 `json:"stage"`
-	FinetuningType     string                 `json:"finetuningType"`
-	Template           string                 `json:"template"`
-	ResumeOutputRelDir string                 `json:"resumeOutputRelDir,omitempty"`
-	Hyperparams        model.TrainHyperparams `json:"hyperparams"`
+	Stage                string                 `json:"stage"`
+	FinetuningType       string                 `json:"finetuningType"`
+	Template             string                 `json:"template"`
+	ResumeOutputRelDir   string                 `json:"resumeOutputRelDir,omitempty"`
+	ResumeFromCheckpoint bool                   `json:"resumeFromCheckpoint,omitempty"`
+	Hyperparams          model.TrainHyperparams `json:"hyperparams"`
 }
 
 // JobStatusResp trainer 返回的单个任务实时进度快照。
@@ -150,10 +152,14 @@ func (c *Client) doJSONWithClient(ctx context.Context, cli *http.Client, method,
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(respBytes, &errBody)
-		if errBody.Error != "" {
-			return gerror.Newf("训练器返回错误 (%d): %s", resp.StatusCode, errBody.Error)
+		msg := errBody.Error
+		if msg == "" {
+			msg = string(respBytes)
 		}
-		return gerror.Newf("训练器返回错误 (%d): %s", resp.StatusCode, string(respBytes))
+		if resp.StatusCode == http.StatusNotFound {
+			return gerror.NewCodef(gcode.CodeNotFound, "训练器返回错误 (404): %s", msg)
+		}
+		return gerror.Newf("训练器返回错误 (%d): %s", resp.StatusCode, msg)
 	}
 	if out != nil && len(respBytes) > 0 {
 		if err = json.Unmarshal(respBytes, out); err != nil {

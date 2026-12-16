@@ -439,7 +439,7 @@ onUnmounted(stopPolling)
           class="btn btn-primary launch-btn"
           :disabled="submitting || readyModels.length === 0 || datasets.length === 0"
         >
-          {{ submitting ? '正在下发到 GPU…' : '开始微调训练' }}
+          {{ submitting ? '正在加入训练队列…' : '开始微调 / 加入排队' }}
         </button>
       </form>
     </section>
@@ -470,7 +470,7 @@ onUnmounted(stopPolling)
             :disabled="stopping"
             @click="handleStopWatched"
           >
-            {{ stopping ? '停止中…' : '停止训练' }}
+            {{ stopping ? '停止中…' : watchedJob.status === 'queued' ? '取消排队' : '停止训练' }}
           </button>
         </div>
       </div>
@@ -514,8 +514,11 @@ onUnmounted(stopPolling)
 
       <pre ref="logPre" class="console-log mono">{{
         watchedJob
-          ? logText || '等待训练进程输出日志…'
-          : '暂无运行中的训练任务。在左侧选好底座模型与数据集，点击「开始微调训练」后，这里会实时输出训练进度与 Loss 日志。'
+          ? logText ||
+            (watchedJob.status === 'queued'
+              ? '当前任务正在队列中等待 GPU 空闲（重启不丢队列）；可继续提交新任务或在「训练任务」页管理队列。'
+              : '等待训练进程输出日志…')
+          : '暂无运行中的训练任务。在左侧选好底座模型与数据集，点击「开始微调 / 加入排队」后，这里会实时输出训练进度与 Loss 日志。'
       }}</pre>
     </section>
   </div>

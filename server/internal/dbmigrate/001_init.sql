@@ -66,8 +66,9 @@ CREATE TABLE IF NOT EXISTS td_train_jobs (
 CREATE INDEX IF NOT EXISTS idx_td_train_jobs_user_created ON td_train_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_td_train_jobs_status ON td_train_jobs(status);
 
--- 兼容旧库平滑增量字段：记录两阶段接续微调（例如 PT -> SFT）的来源任务 ID
+-- 兼容旧库平滑增量字段：记录两阶段接续微调（例如 PT -> SFT）的来源任务 ID，以及是否启用断点续训
 ALTER TABLE td_train_jobs ADD COLUMN IF NOT EXISTS resume_job_id VARCHAR(36) NOT NULL DEFAULT '';
+ALTER TABLE td_train_jobs ADD COLUMN IF NOT EXISTS resume_from_checkpoint BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- 系统配置表（用于持久化 OpenAI 兼容接口配置等全局设置，由管理员维护）
 CREATE TABLE IF NOT EXISTS td_settings (
@@ -75,6 +76,35 @@ CREATE TABLE IF NOT EXISTS td_settings (
     value      TEXT        NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 智能资料切片转换任务表（持久化队列 + 断点续跑 + 防容器重启丢失，按 user_id 严格隔离）
+CREATE TABLE IF NOT EXISTS td_ingest_tasks (
+    id                VARCHAR(36)      PRIMARY KEY,
+    user_id           BIGINT           NOT NULL REFERENCES td_users(id) ON DELETE CASCADE,
+    session_id        VARCHAR(36)      NOT NULL DEFAULT '',
+    name              VARCHAR(128)     NOT NULL,
+    source_type       VARCHAR(32)      NOT NULL DEFAULT 'files',
+    stage             VARCHAR(32)      NOT NULL DEFAULT 'sft',
+    format            VARCHAR(32)      NOT NULL DEFAULT 'messages',
+    instruction       TEXT             NOT NULL DEFAULT '',
+    system_prompt     TEXT             NOT NULL DEFAULT '',
+    work_rel_dir      TEXT             NOT NULL DEFAULT '',
+    status            VARCHAR(32)      NOT NULL DEFAULT 'queued',
+    processed_chunks  INT              NOT NULL DEFAULT 0,
+    total_chunks      INT              NOT NULL DEFAULT 0,
+    generated_samples INT              NOT NULL DEFAULT 0,
+    progress          DOUBLE PRECISION NOT NULL DEFAULT 0,
+    dataset_id        VARCHAR(36)      NOT NULL DEFAULT '',
+    dataset_name      VARCHAR(128)     NOT NULL DEFAULT '',
+    error_message     TEXT             NOT NULL DEFAULT '',
+    logs_json         TEXT             NOT NULL DEFAULT '[]',
+    created_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+    finished_at       TIMESTAMPTZ,
+    updated_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_td_ingest_tasks_user_created ON td_ingest_tasks(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_td_ingest_tasks_status_created ON td_ingest_tasks(status, created_at ASC);
 
 -- 模型融合与导出任务表（支持单/多 LoRA 合并与 HF/GGUF 导出，按 user_id 严格隔离）
 CREATE TABLE IF NOT EXISTS td_model_exports (

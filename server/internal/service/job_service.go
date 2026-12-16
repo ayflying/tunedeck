@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gogf/gf/v2/errors/gcode"
@@ -35,13 +36,14 @@ type CreateJobInput struct {
 	Hyperparams    model.TrainHyperparams
 }
 
-// JobService 编排训练任务的创建、下发、状态同步、日志读取与产物下载。
+// JobService 编排训练任务的持久化队列、下发、断点续训、状态同步、日志读取与产物下载。
 type JobService struct {
-	cfg      *config.AppConfig
-	jobs     *store.JobStore
-	datasets *DatasetService
-	models   *ModelService
-	trainer  *trainerclient.Client
+	cfg        *config.AppConfig
+	jobs       *store.JobStore
+	datasets   *DatasetService
+	models     *ModelService
+	trainer    *trainerclient.Client
+	dispatchMu sync.Mutex
 }
 
 func NewJobService(
@@ -90,10 +92,7 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选数据集是对话/指令格式，请将训练模式切换为 SFT（指令微调）")
 	}
 
-	var (
-		resumeJobID        = strings.TrimSpace(in.ResumeJobID)
-		resumeOutputRelDir string
-	)
+	resumeJobID := strings.TrimSpace(in.ResumeJobID)
 	if resumeJobID != "" {
 		prevJob, prevErr := s.jobs.GetByIDForUser(ctx, resumeJobID, userID)
 		if prevErr != nil {
@@ -108,7 +107,6 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		if prevJob.ModelName != in.ModelName {
 			return nil, gerror.NewCodef(gcode.CodeInvalidParameter, "接续微调必须使用相同底座模型（来源任务底座为 %s）", prevJob.ModelName)
 		}
-		resumeOutputRelDir = prevJob.OutputRelDir
 	}
 
 	ftType := strings.TrimSpace(in.FinetuningType)
@@ -159,38 +157,49 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		return nil, err
 	}
 
-	startReq := trainerclient.StartJobRequest{
-		JobID:          job.ID,
-		UserID:         userID,
-		ModelPath:      job.ModelPath,
-		DatasetRelPath: ds.RelPath,
-		DatasetFormat:  ds.Format,
-		OutputRelDir:   job.OutputRelDir,
-		LogRelPath:     job.LogRelPath,
-		Stage:              job.Stage,
-		FinetuningType:     job.FinetuningType,
-		Template:           job.Template,
-		ResumeOutputRelDir: resumeOutputRelDir,
-		Hyperparams:        job.Hyperparams,
+	// 先落库为 queued（持久化排队，重启不丢）；若当前 GPU 空闲则立即调度启动，忙则自然排队等待。
+	s.dispatchQueuedIfIdle(ctx)
+	if refreshed, getErr := s.jobs.GetByIDForUser(ctx, job.ID, userID); getErr == nil && refreshed != nil {
+		return refreshed, nil
 	}
-	if err = s.trainer.StartJob(ctx, startReq); err != nil {
-		now := time.Now()
-		_ = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
-			Status:       consts.JobStatusFailed,
-			ErrorMessage: err.Error(),
-			FinishedAt:   &now,
-		})
-		return nil, gerror.NewCodef(gcode.CodeOperationFailed, "下发训练任务失败: %v", err)
+	return job, nil
+}
+
+// ResumeForUser 将失败/中断/已取消的任务放回训练队列，并启用最新 Checkpoint 断点续训。
+func (s *JobService) ResumeForUser(ctx context.Context, userID int64, jobID string) (*model.TrainJob, error) {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权操作")
+	}
+	if job.Status == consts.JobStatusRunning || job.Status == consts.JobStatusQueued {
+		return job, nil
+	}
+	if job.Status == consts.JobStatusSucceeded {
+		return nil, gerror.NewCode(gcode.CodeInvalidOperation, "该训练任务已成功完成，无需断点续训")
+	}
+	if _, ok := s.models.ResolveModelPath(job.ModelName); !ok {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "原底座模型已不存在或缺少 config.json，无法继续训练")
+	}
+	if _, err = s.datasets.GetForUser(ctx, userID, job.DatasetID); err != nil {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "原训练数据集已被删除，无法继续训练")
 	}
 
-	now := time.Now()
-	_ = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
-		Status:    consts.JobStatusRunning,
-		StartedAt: &now,
-	})
-	job.Status = consts.JobStatusRunning
-	job.StartedAt = &now
-	return job, nil
+	requeued, err := s.jobs.RequeueForResume(ctx, job.ID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if requeued == nil {
+		return nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在")
+	}
+
+	s.dispatchQueuedIfIdle(ctx)
+	if refreshed, getErr := s.jobs.GetByIDForUser(ctx, job.ID, userID); getErr == nil && refreshed != nil {
+		return refreshed, nil
+	}
+	return requeued, nil
 }
 
 // ListByUser 返回当前用户名下的所有训练任务。
@@ -207,14 +216,14 @@ func (s *JobService) GetForUser(ctx context.Context, userID int64, jobID string)
 	if job == nil {
 		return nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权访问")
 	}
-	if job.Status == consts.JobStatusQueued || job.Status == consts.JobStatusRunning {
+	if job.Status == consts.JobStatusRunning {
 		s.syncOneJob(ctx, job)
 		job, _ = s.jobs.GetByIDForUser(ctx, jobID, userID)
 	}
 	return job, nil
 }
 
-// StopForUser 停止当前用户正在运行的训练任务。
+// StopForUser 停止当前用户正在运行的训练任务，或直接取消排队中的任务。
 func (s *JobService) StopForUser(ctx context.Context, userID int64, jobID string) error {
 	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
 	if err != nil {
@@ -226,22 +235,38 @@ func (s *JobService) StopForUser(ctx context.Context, userID int64, jobID string
 	if job.Status != consts.JobStatusQueued && job.Status != consts.JobStatusRunning {
 		return nil
 	}
-	if err = s.trainer.StopJob(ctx, job.ID); err != nil {
+	if job.Status == consts.JobStatusQueued {
+		now := time.Now()
+		return s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+			Status:       consts.JobStatusCancelled,
+			Progress:     job.Progress,
+			CurrentStep:  job.CurrentStep,
+			TotalSteps:   job.TotalSteps,
+			CurrentLoss:  job.CurrentLoss,
+			ErrorMessage: "已取消排队",
+			FinishedAt:   &now,
+		})
+	}
+	if err = s.trainer.StopJob(ctx, job.ID); err != nil && gerror.Code(err) != gcode.CodeNotFound {
 		return gerror.NewCodef(gcode.CodeOperationFailed, "停止训练失败: %v", err)
 	}
 	now := time.Now()
-	return s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+	if err = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
 		Status:       consts.JobStatusCancelled,
 		Progress:     job.Progress,
 		CurrentStep:  job.CurrentStep,
 		TotalSteps:   job.TotalSteps,
 		CurrentLoss:  job.CurrentLoss,
-		ErrorMessage: "已由用户手动停止",
+		ErrorMessage: "已由用户手动停止（可点击从断点继续）",
 		FinishedAt:   &now,
-	})
+	}); err != nil {
+		return err
+	}
+	go s.dispatchQueuedIfIdle(context.Background())
+	return nil
 }
 
-// DeleteForUser 删除属于当前用户的已结束任务及其输出目录。
+// DeleteForUser 删除属于当前用户的非运行中任务（支持直接删除排队中与已结束任务）及其输出目录。
 func (s *JobService) DeleteForUser(ctx context.Context, userID int64, jobID string) error {
 	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
 	if err != nil {
@@ -250,7 +275,7 @@ func (s *JobService) DeleteForUser(ctx context.Context, userID int64, jobID stri
 	if job == nil {
 		return gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权删除")
 	}
-	if job.Status == consts.JobStatusRunning || job.Status == consts.JobStatusQueued {
+	if job.Status == consts.JobStatusRunning {
 		return gerror.NewCode(gcode.CodeInvalidOperation, "请先停止运行中的训练任务再删除")
 	}
 	deleted, err := s.jobs.DeleteForUser(ctx, jobID, userID)
@@ -356,8 +381,11 @@ func (s *JobService) ResolveArtifactFile(ctx context.Context, userID int64, jobI
 	return target, info.Name(), nil
 }
 
-// StartSyncLoop 后台定时同步所有活跃任务的状态与指标，确保前端刷新或重启后状态准确。
+// StartSyncLoop 后台定时同步所有运行中任务状态，检测 trainer 重启中断并按序调度排队中的训练任务。
 func (s *JobService) StartSyncLoop(ctx context.Context) {
+	// 启动时先立即巡检一次，尽快清理重启前残留的僵尸 running 任务或衔接排队队列。
+	s.syncAndScheduleOnce(ctx)
+
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -365,21 +393,140 @@ func (s *JobService) StartSyncLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			jobs, err := s.jobs.ListActiveJobs(ctx)
-			if err != nil {
-				g.Log().Warningf(ctx, "轮询活跃训练任务失败: %v", err)
-				continue
-			}
-			for _, job := range jobs {
-				s.syncOneJob(ctx, job)
-			}
+			s.syncAndScheduleOnce(ctx)
 		}
 	}
+}
+
+func (s *JobService) syncAndScheduleOnce(ctx context.Context) {
+	jobs, err := s.jobs.ListActiveJobs(ctx)
+	if err != nil {
+		g.Log().Warningf(ctx, "轮询活跃训练任务失败: %v", err)
+		return
+	}
+	for _, job := range jobs {
+		if job.Status == consts.JobStatusRunning {
+			s.syncOneJob(ctx, job)
+		}
+	}
+	s.dispatchQueuedIfIdle(ctx)
+}
+
+// dispatchQueuedIfIdle 在 GPU 空闲且无活跃运行任务时，按 FIFO 顺序自动拉起队首的 queued 训练任务。
+func (s *JobService) dispatchQueuedIfIdle(ctx context.Context) {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+
+	activeJobs, err := s.jobs.ListActiveJobs(ctx)
+	if err != nil {
+		return
+	}
+	var nextQueued *model.TrainJob
+	for _, j := range activeJobs {
+		if j.Status == consts.JobStatusRunning {
+			return
+		}
+		if j.Status == consts.JobStatusQueued && nextQueued == nil {
+			nextQueued = j
+		}
+	}
+	if nextQueued == nil {
+		return
+	}
+
+	health, err := s.trainer.Health(ctx)
+	if err != nil || health == nil || !health.Online || health.ActiveJobID != "" {
+		return
+	}
+	s.dispatchJobLocked(ctx, nextQueued)
+}
+
+func (s *JobService) dispatchJobLocked(ctx context.Context, job *model.TrainJob) {
+	failQueued := func(msg string) {
+		now := time.Now()
+		_ = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+			Status:       consts.JobStatusFailed,
+			Progress:     job.Progress,
+			CurrentStep:  job.CurrentStep,
+			TotalSteps:   job.TotalSteps,
+			CurrentLoss:  job.CurrentLoss,
+			ErrorMessage: msg,
+			FinishedAt:   &now,
+		})
+	}
+
+	modelPath, ok := s.models.ResolveModelPath(job.ModelName)
+	if !ok {
+		failQueued("底座模型不存在或缺少 config.json，无法启动排队任务")
+		return
+	}
+	ds, err := s.datasets.GetForUser(ctx, job.UserID, job.DatasetID)
+	if err != nil {
+		failQueued("训练数据集已不存在或无权访问，无法启动排队任务")
+		return
+	}
+
+	resumeOutputRelDir := ""
+	if job.ResumeJobID != "" {
+		prevJob, prevErr := s.jobs.GetByIDForUser(ctx, job.ResumeJobID, job.UserID)
+		if prevErr != nil || prevJob == nil || prevJob.Status != consts.JobStatusSucceeded {
+			failQueued("接续微调来源任务已不存在或未成功完成")
+			return
+		}
+		resumeOutputRelDir = prevJob.OutputRelDir
+	}
+
+	startReq := trainerclient.StartJobRequest{
+		JobID:                job.ID,
+		UserID:               job.UserID,
+		ModelPath:            modelPath,
+		DatasetRelPath:       ds.RelPath,
+		DatasetFormat:        ds.Format,
+		OutputRelDir:         job.OutputRelDir,
+		LogRelPath:           job.LogRelPath,
+		Stage:                job.Stage,
+		FinetuningType:       job.FinetuningType,
+		Template:             job.Template,
+		ResumeOutputRelDir:   resumeOutputRelDir,
+		ResumeFromCheckpoint: job.ResumeFromCheckpoint,
+		Hyperparams:          job.Hyperparams,
+	}
+	if err = s.trainer.StartJob(ctx, startReq); err != nil {
+		// 若训练器提示 GPU 正忙（例如并发竞态），保持 queued 等待下一轮巡检而非标失败。
+		if strings.Contains(err.Error(), "正在运行任务") {
+			return
+		}
+		failQueued("下发训练任务失败: " + err.Error())
+		return
+	}
+
+	now := time.Now()
+	_ = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+		Status:      consts.JobStatusRunning,
+		Progress:    job.Progress,
+		CurrentStep: job.CurrentStep,
+		TotalSteps:  job.TotalSteps,
+		CurrentLoss: job.CurrentLoss,
+		StartedAt:   &now,
+	})
 }
 
 func (s *JobService) syncOneJob(ctx context.Context, job *model.TrainJob) {
 	statusResp, err := s.trainer.JobStatus(ctx, job.ID)
 	if err != nil {
+		// 训练器返回 404 说明 trainer 容器已重启、内存进程已消失：及时结束僵尸 running 状态并引导断点续训。
+		if gerror.Code(err) == gcode.CodeNotFound && (job.StartedAt == nil || time.Since(*job.StartedAt) > 5*time.Second) {
+			now := time.Now()
+			_ = s.jobs.UpdateRuntime(ctx, job.ID, store.JobRuntimeUpdate{
+				Status:       consts.JobStatusFailed,
+				Progress:     job.Progress,
+				CurrentStep:  job.CurrentStep,
+				TotalSteps:   job.TotalSteps,
+				CurrentLoss:  job.CurrentLoss,
+				ErrorMessage: "训练容器已重启导致任务中断，可点击「从断点继续」恢复训练",
+				FinishedAt:   &now,
+			})
+		}
 		return
 	}
 	upd := store.JobRuntimeUpdate{

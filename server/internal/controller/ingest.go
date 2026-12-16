@@ -110,8 +110,12 @@ func (c *IngestController) ListTasks(ctx context.Context, _ *datasetv1.ListInges
 	if err != nil {
 		return nil, err
 	}
+	tasks, err := c.ingestSvc.ListTasks(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &datasetv1.ListIngestTasksRes{
-		Tasks: c.ingestSvc.ListTasks(user.ID),
+		Tasks: tasks,
 	}, nil
 }
 
@@ -120,7 +124,7 @@ func (c *IngestController) GetTask(ctx context.Context, req *datasetv1.GetIngest
 	if err != nil {
 		return nil, err
 	}
-	task, err := c.ingestSvc.GetTask(user.ID, req.ID)
+	task, err := c.ingestSvc.GetTask(ctx, user.ID, req.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +136,30 @@ func (c *IngestController) CancelTask(ctx context.Context, req *datasetv1.Cancel
 	if err != nil {
 		return nil, err
 	}
-	if err = c.ingestSvc.CancelTask(user.ID, req.ID); err != nil {
+	if err = c.ingestSvc.CancelTask(ctx, user.ID, req.ID); err != nil {
+		return nil, err
+	}
+	return &datasetv1.CancelIngestTaskRes{OK: true}, nil
+}
+
+func (c *IngestController) ResumeTask(ctx context.Context, req *datasetv1.ResumeIngestTaskReq) (*datasetv1.IngestTaskRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	task, err := c.ingestSvc.ResumeTask(ctx, user.ID, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &datasetv1.IngestTaskRes{Task: task}, nil
+}
+
+func (c *IngestController) DeleteTask(ctx context.Context, req *datasetv1.DeleteIngestTaskReq) (*datasetv1.CancelIngestTaskRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err = c.ingestSvc.DeleteTask(ctx, user.ID, req.ID); err != nil {
 		return nil, err
 	}
 	return &datasetv1.CancelIngestTaskRes{OK: true}, nil

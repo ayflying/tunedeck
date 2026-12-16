@@ -1,10 +1,17 @@
 """trainer 模块核心逻辑单元测试（不依赖 GPU 即可运行）。"""
 
 from pathlib import Path
+import tempfile
 import unittest
 
 from compare_engine import _safe_resolve_dir, format_compare_prompt
-from job_runner import JobState, build_dataset_info, parse_progress_line, render_train_yaml
+from job_runner import (
+    JobState,
+    build_dataset_info,
+    find_latest_checkpoint,
+    parse_progress_line,
+    render_train_yaml,
+)
 
 
 class TestTrainerJobRunner(unittest.TestCase):
@@ -58,6 +65,33 @@ class TestTrainerJobRunner(unittest.TestCase):
         self.assertIn('stage: "pt"', yaml_text)
         self.assertNotIn('template:', yaml_text)
         self.assertIn('adapter_name_or_path:', yaml_text)
+
+    def test_find_latest_checkpoint_and_resume_yaml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            ckpt25 = out_dir / "checkpoint-25"
+            ckpt50 = out_dir / "checkpoint-50"
+            ckpt75_broken = out_dir / "checkpoint-75"
+            ckpt25.mkdir()
+            ckpt50.mkdir()
+            ckpt75_broken.mkdir()
+            (ckpt25 / "trainer_state.json").write_text("{}", encoding="utf-8")
+            (ckpt50 / "adapter_config.json").write_text("{}", encoding="utf-8")
+
+            latest = find_latest_checkpoint(out_dir)
+            self.assertEqual(latest, ckpt50)
+
+            yaml_text = render_train_yaml(
+                {"modelPath": "/models/qwen3-8b", "stage": "sft", "template": "qwen3"},
+                Path("/work/jobs/3/dataset"),
+                "ds_3",
+                out_dir,
+                resume_checkpoint=latest,
+            )
+            self.assertIn("save_steps: 25", yaml_text)
+            self.assertIn("save_total_limit: 2", yaml_text)
+            self.assertIn("overwrite_output_dir: false", yaml_text)
+            self.assertIn("resume_from_checkpoint:", yaml_text)
 
     def test_parse_progress_line(self) -> None:
         st = JobState(job_id="j1", status="running")

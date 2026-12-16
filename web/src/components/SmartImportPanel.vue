@@ -40,7 +40,9 @@ const expandedLogTaskId = ref('')
 const activeIdsBefore = new Set<string>()
 let pollTimer: number | null = null
 
-const hasRunningTask = computed(() => tasks.value.some((t) => t.status === 'running'))
+const hasRunningTask = computed(() =>
+  tasks.value.some((t) => t.status === 'running' || t.status === 'queued'),
+)
 
 function onFilesChange(event: Event) {
   const input = event.target as HTMLInputElement
@@ -151,11 +153,35 @@ async function handleStartConvert() {
 }
 
 async function handleCancelTask(taskId: string) {
+  errorMsg.value = ''
   try {
     await ingestApi.cancelTask(taskId)
     await fetchTasks()
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '取消任务失败'
+  }
+}
+
+async function handleResumeTask(taskId: string) {
+  errorMsg.value = ''
+  try {
+    await ingestApi.resumeTask(taskId)
+    activeIdsBefore.add(taskId)
+    await fetchTasks()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '断点续跑失败'
+  }
+}
+
+async function handleDeleteTask(task: IngestTask) {
+  if (!window.confirm(`确认删除转换任务「${task.name}」及其切片断点缓存吗？`)) return
+  errorMsg.value = ''
+  try {
+    await ingestApi.deleteTask(task.id)
+    if (expandedLogTaskId.value === task.id) expandedLogTaskId.value = ''
+    await fetchTasks()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '删除任务失败'
   }
 }
 
@@ -171,7 +197,7 @@ async function fetchTasks() {
     }
     activeIdsBefore.clear()
     for (const t of list) {
-      if (t.status === 'running') {
+      if (t.status === 'running' || t.status === 'queued') {
         activeIdsBefore.add(t.id)
       }
     }
@@ -198,6 +224,8 @@ function syncPolling() {
 
 function taskStatusLabel(status: IngestTask['status']): string {
   switch (status) {
+    case 'queued':
+      return '排队中'
     case 'running':
       return '转换中'
     case 'succeeded':
@@ -213,6 +241,7 @@ function taskStatusLabel(status: IngestTask['status']): string {
 
 function taskStatusClass(status: IngestTask['status']): string {
   switch (status) {
+    case 'queued':
     case 'running':
       return 'badge-running'
     case 'succeeded':
@@ -522,8 +551,8 @@ onUnmounted(() => {
     <!-- 后台转换任务进度 -->
     <div v-if="tasks.length > 0" class="tasks-box">
       <div class="tasks-head">
-        <h3>智能转换任务</h3>
-        <span class="hint">完成后会自动出现在下方「我的数据集」列表中</span>
+        <h3>智能转换队列</h3>
+        <span class="hint">支持多任务排队与防重启自动断点续跑，完成后自动出现在下方「我的数据集」</span>
       </div>
       <div class="task-list">
         <div v-for="t in tasks" :key="t.id" class="task-item">
@@ -554,12 +583,28 @@ onUnmounted(() => {
               {{ expandedLogTaskId === t.id ? '收起日志' : '日志' }}
             </button>
             <button
-              v-if="t.status === 'running'"
+              v-if="t.status === 'failed' || t.status === 'cancelled'"
+              type="button"
+              class="btn btn-primary btn-sm"
+              @click="handleResumeTask(t.id)"
+            >
+              断点续跑
+            </button>
+            <button
+              v-if="t.status === 'running' || t.status === 'queued'"
               type="button"
               class="btn btn-danger btn-sm"
               @click="handleCancelTask(t.id)"
             >
-              取消
+              {{ t.status === 'queued' ? '取消排队' : '取消' }}
+            </button>
+            <button
+              v-if="t.status !== 'running'"
+              type="button"
+              class="btn btn-danger btn-sm"
+              @click="handleDeleteTask(t)"
+            >
+              删除
             </button>
           </div>
         </div>

@@ -101,12 +101,38 @@ def build_dataset_info(dataset_name: str, file_name: str, fmt: str) -> dict[str,
     }
 
 
+def find_latest_checkpoint(out_dir: Path) -> Path | None:
+    """在任务输出目录中查找最新的有效 HuggingFace checkpoint-* 目录，用于断点续训。"""
+    if not out_dir.is_dir():
+        return None
+    candidates: list[tuple[int, Path]] = []
+    for entry in out_dir.iterdir():
+        if not entry.is_dir() or not entry.name.startswith("checkpoint-"):
+            continue
+        suffix = entry.name[len("checkpoint-") :]
+        if not suffix.isdigit():
+            continue
+        # 仅认可已写入完整状态文件的检查点，跳过写到一半崩溃的空目录。
+        if not (
+            (entry / "trainer_state.json").is_file()
+            or (entry / "adapter_config.json").is_file()
+            or (entry / "adapter_model.safetensors").is_file()
+        ):
+            continue
+        candidates.append((int(suffix), entry))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return candidates[0][1]
+
+
 def render_train_yaml(
     payload: dict[str, Any],
     dataset_dir: Path,
     dataset_name: str,
     output_dir: Path,
     adapter_path: Path | None = None,
+    resume_checkpoint: Path | None = None,
 ) -> str:
     """生成可读的 LLaMA-Factory YAML 训练配置，不使用外部 PyYAML 依赖。"""
     hp = payload.get("hyperparams") or {}
@@ -133,9 +159,10 @@ def render_train_yaml(
         "preprocessing_num_workers: 4",
         f"output_dir: {json.dumps(str(output_dir))}",
         "logging_steps: 1",
-        "save_steps: 100",
+        "save_steps: 25",
+        "save_total_limit: 2",
         "plot_loss: false",
-        "overwrite_output_dir: true",
+        f"overwrite_output_dir: {'false' if resume_checkpoint is not None else 'true'}",
         f"per_device_train_batch_size: {int(hp.get('perDeviceBatchSize', 2))}",
         f"gradient_accumulation_steps: {int(hp.get('gradientAccumulation', 4))}",
         f"learning_rate: {float(hp.get('learningRate', 1e-4))}",
@@ -151,6 +178,9 @@ def render_train_yaml(
     # 两阶段接续微调（例如先 PT 灌入代码知识，再基于该 LoRA 继续 SFT）
     if adapter_path is not None:
         lines.append(f"adapter_name_or_path: {json.dumps(str(adapter_path))}")
+    # 断点续训：从最近一次 checkpoint 恢复权重、优化器状态与训练步数
+    if resume_checkpoint is not None:
+        lines.append(f"resume_from_checkpoint: {json.dumps(str(resume_checkpoint))}")
     if quant_bit in (4, 8):
         lines.append(f"quantization_bit: {quant_bit}")
         lines.append("quantization_method: bnb")
@@ -256,7 +286,23 @@ class JobManager:
                 encoding="utf-8",
             )
 
-            yaml_text = render_train_yaml(payload, ds_stage_dir, ds_key, out_dir, adapter_path=adapter_path)
+            resume_checkpoint: Path | None = None
+            if bool(payload.get("resumeFromCheckpoint")):
+                resume_checkpoint = find_latest_checkpoint(out_dir)
+                with log_path.open("a", encoding="utf-8", errors="replace") as log_fh:
+                    if resume_checkpoint is not None:
+                        log_fh.write(f"\n[断点续训] 已定位到检查点 {resume_checkpoint.name}，正在恢复训练…\n")
+                    else:
+                        log_fh.write("\n[断点续训] 尚未检测到已落盘的 checkpoint，将从头重新开始训练…\n")
+
+            yaml_text = render_train_yaml(
+                payload,
+                ds_stage_dir,
+                ds_key,
+                out_dir,
+                adapter_path=adapter_path,
+                resume_checkpoint=resume_checkpoint,
+            )
             cfg_path = job_work / "train.yaml"
             cfg_path.write_text(yaml_text, encoding="utf-8")
             # 同时备份一份配置到用户输出目录，便于后续复现实验。

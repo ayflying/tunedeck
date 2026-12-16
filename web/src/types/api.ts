@@ -45,6 +45,7 @@ export interface TrainJob {
   finetuningType: string
   template: string
   resumeJobId?: string
+  resumeFromCheckpoint?: boolean
   hyperparams: TrainHyperparams
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   progress: number
@@ -230,7 +231,7 @@ export interface IngestTask {
   sourceType: string
   stage: 'sft' | 'pt' | string
   format: string
-  status: 'running' | 'succeeded' | 'failed' | 'cancelled'
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   processedChunks: number
   totalChunks: number
   generatedSamples: number

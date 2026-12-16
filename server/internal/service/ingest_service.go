@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +14,8 @@ import (
 	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/google/uuid"
+
+	"tunedeck/server/internal/config"
 )
 
 // AnalyzeIngestInput 表示一次智能资料分析的输入参数（支持文件/ZIP、Git 仓库、网页链接三类来源）。
@@ -76,7 +77,7 @@ type IngestTaskSnapshot struct {
 	SourceType       string   `json:"sourceType"`
 	Stage            string   `json:"stage"`
 	Format           string   `json:"format"`
-	Status           string   `json:"status"` // running / succeeded / failed / cancelled
+	Status           string   `json:"status"` // queued / running / succeeded / failed / cancelled
 	ProcessedChunks  int      `json:"processedChunks"`
 	TotalChunks      int      `json:"totalChunks"`
 	GeneratedSamples int      `json:"generatedSamples"`
@@ -103,51 +104,31 @@ type ingestSession struct {
 	CreatedAt   time.Time
 }
 
-type ingestTaskState struct {
-	userID   int64
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	snapshot IngestTaskSnapshot
-}
-
-func (t *ingestTaskState) getSnapshot() IngestTaskSnapshot {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	cp := t.snapshot
-	cp.Logs = append([]string(nil), t.snapshot.Logs...)
-	return cp
-}
-
-func (t *ingestTaskState) appendLog(msg string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), msg)
-	t.snapshot.Logs = append(t.snapshot.Logs, line)
-	if len(t.snapshot.Logs) > 80 {
-		t.snapshot.Logs = t.snapshot.Logs[len(t.snapshot.Logs)-80:]
-	}
-}
-
-// IngestService 负责多来源资料采集、AI 智能分类推荐、试转预览以及后台异步全量入库。
-// 所有会话与转换任务严格按 user_id 隔离。
+// IngestService 负责多来源资料采集、AI 智能分类推荐、试转预览以及持久化队列异步入库。
+// 所有分析会话与转换任务严格按 user_id 隔离，任务队列与切片断点持久化在 DB 与磁盘中以防重启丢失。
 type IngestService struct {
+	cfg      *config.AppConfig
 	datasets *DatasetService
 	ai       *AIService
+	repo     IngestTaskRepo
 	webCli   *http.Client
+	wakeCh   chan struct{}
 
-	mu        sync.RWMutex
-	sessions  map[string]*ingestSession
-	tasks     map[string]*ingestTaskState
-	taskOrder []string
+	mu            sync.RWMutex
+	sessions      map[string]*ingestSession
+	activeCancels map[string]context.CancelFunc
 }
 
-func NewIngestService(datasets *DatasetService, ai *AIService) *IngestService {
+func NewIngestService(cfg *config.AppConfig, datasets *DatasetService, ai *AIService, repo IngestTaskRepo) *IngestService {
 	return &IngestService{
-		datasets: datasets,
-		ai:       ai,
-		webCli:   &http.Client{Timeout: 30 * time.Second},
-		sessions: make(map[string]*ingestSession),
-		tasks:    make(map[string]*ingestTaskState),
+		cfg:           cfg,
+		datasets:      datasets,
+		ai:            ai,
+		repo:          repo,
+		webCli:        &http.Client{Timeout: 30 * time.Second},
+		wakeCh:        make(chan struct{}, 1),
+		sessions:      make(map[string]*ingestSession),
+		activeCancels: make(map[string]context.CancelFunc),
 	}
 }
 
@@ -259,320 +240,6 @@ func (s *IngestService) RePreview(ctx context.Context, userID int64, sessionID s
 		reason = "当前为 PT（增量预训练）模式：完整保留原文与文件路径头，零 Token 消耗、秒级生成。"
 	}
 	return s.toAnalysisView(sess, stage, reason, sysPrompt, instruction, s.ai != nil && s.ai.IsConfigured(ctx), previews, warning), nil
-}
-
-// StartConvert 按用户最终确认的模式与说明启动后台全量转换任务，完成后自动入库到「我的数据集」。
-func (s *IngestService) StartConvert(ctx context.Context, userID int64, sessionID string, in StartConvertInput) (*IngestTaskSnapshot, error) {
-	sess, err := s.getSessionForUser(userID, sessionID)
-	if err != nil {
-		return nil, err
-	}
-
-	stage := normalizeStage(in.Stage, sess.Stage)
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		name = sess.Name
-	}
-	instruction := strings.TrimSpace(in.Instruction)
-	if instruction == "" {
-		instruction = sess.Instruction
-	}
-	sysPrompt := strings.TrimSpace(in.SystemPrompt)
-	if sysPrompt == "" {
-		sysPrompt = sess.SystemPrompt
-	}
-
-	// 如果是 SFT 且原始资料不是现成标准 JSONL，需确认已配置 AI 接口
-	directNorm, directFmt, directCnt, directPreview, isDirectSFT := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
-	if stage == "sft" && !isDirectSFT && (s.ai == nil || !s.ai.IsConfigured(ctx)) {
-		return nil, gerror.NewCode(
-			gcode.CodeInvalidOperation,
-			"当前未配置 OpenAI 兼容接口，无法将原始资料自动改写为 SFT 对话数据；请先配置 AI 接口，或切换为 PT（增量预训练）模式直接零成本生成",
-		)
-	}
-
-	taskCtx, cancel := context.WithCancel(context.Background())
-	taskID := uuid.NewString()
-	format := "messages"
-	if stage == "pt" {
-		format = "text"
-	} else if isDirectSFT {
-		format = directFmt
-	}
-
-	state := &ingestTaskState{
-		userID: userID,
-		cancel: cancel,
-		snapshot: IngestTaskSnapshot{
-			ID:          taskID,
-			SessionID:   sess.ID,
-			Name:        name,
-			SourceType:  sess.SourceType,
-			Stage:       stage,
-			Format:      format,
-			Status:      "running",
-			TotalChunks: len(sess.Chunks),
-			CreatedAt:   time.Now().UTC().Format(time.RFC3339),
-			Logs:        []string{},
-		},
-	}
-	state.appendLog(fmt.Sprintf("已启动全量转换：目标模式=%s，共 %d 个切片", strings.ToUpper(stage), len(sess.Chunks)))
-
-	s.mu.Lock()
-	s.tasks[taskID] = state
-	s.taskOrder = append(s.taskOrder, taskID)
-	s.mu.Unlock()
-
-	// 复制一份切片避免并发修改
-	chunksCopy := append([]SourceChunk(nil), sess.Chunks...)
-	go s.runConvertTask(taskCtx, state, userID, name, stage, instruction, sysPrompt, chunksCopy, directNorm, directFmt, directCnt, directPreview, isDirectSFT)
-
-	snap := state.getSnapshot()
-	return &snap, nil
-}
-
-// ListTasks 返回当前用户自己的全部资料转换任务（按创建时间倒序）。
-func (s *IngestService) ListTasks(userID int64) []IngestTaskSnapshot {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	list := make([]IngestTaskSnapshot, 0)
-	for i := len(s.taskOrder) - 1; i >= 0; i-- {
-		t := s.tasks[s.taskOrder[i]]
-		if t != nil && t.userID == userID {
-			list = append(list, t.getSnapshot())
-		}
-	}
-	return list
-}
-
-// GetTask 返回当前用户指定的单个转换任务状态。
-func (s *IngestService) GetTask(userID int64, taskID string) (*IngestTaskSnapshot, error) {
-	s.mu.RLock()
-	t := s.tasks[taskID]
-	s.mu.RUnlock()
-	if t == nil || t.userID != userID {
-		return nil, gerror.NewCode(gcode.CodeNotFound, "转换任务不存在或无权访问")
-	}
-	snap := t.getSnapshot()
-	return &snap, nil
-}
-
-// CancelTask 取消当前用户正在运行的转换任务。
-func (s *IngestService) CancelTask(userID int64, taskID string) error {
-	s.mu.RLock()
-	t := s.tasks[taskID]
-	s.mu.RUnlock()
-	if t == nil || t.userID != userID {
-		return gerror.NewCode(gcode.CodeNotFound, "转换任务不存在或无权操作")
-	}
-	t.cancel()
-	t.appendLog("收到取消指令，正在停止转换…")
-	return nil
-}
-
-func (s *IngestService) runConvertTask(
-	ctx context.Context,
-	state *ingestTaskState,
-	userID int64,
-	name, stage, instruction, sysPrompt string,
-	chunks []SourceChunk,
-	directNorm []byte,
-	directFmt string,
-	directCnt int,
-	directPreview []json.RawMessage,
-	isDirectSFT bool,
-) {
-	finishErr := func(status, msg string) {
-		now := time.Now().UTC().Format(time.RFC3339)
-		state.appendLog(msg)
-		state.mu.Lock()
-		state.snapshot.Status = status
-		state.snapshot.ErrorMessage = msg
-		state.snapshot.FinishedAt = &now
-		state.mu.Unlock()
-	}
-
-	var (
-		normalized []byte
-		format     string
-		count      int
-		preview    []json.RawMessage
-	)
-
-	if stage == "pt" {
-		format = "text"
-		var buf bytes.Buffer
-		preview = make([]json.RawMessage, 0, 3)
-		for i, ch := range chunks {
-			if ctx.Err() != nil {
-				finishErr("cancelled", "转换任务已取消")
-				return
-			}
-			lineBytes, _ := json.Marshal(map[string]string{"text": ch.Content})
-			buf.Write(lineBytes)
-			buf.WriteByte('\n')
-			count++
-			if len(preview) < 3 {
-				preview = append(preview, json.RawMessage(lineBytes))
-			}
-			state.mu.Lock()
-			state.snapshot.ProcessedChunks = i + 1
-			state.snapshot.GeneratedSamples = count
-			state.snapshot.Progress = float64(i+1) / float64(len(chunks)) * 95.0
-			state.mu.Unlock()
-		}
-		normalized = buf.Bytes()
-		state.appendLog(fmt.Sprintf("PT 切片完成，共生成 %d 条纯文本样本", count))
-	} else if isDirectSFT {
-		normalized = directNorm
-		format = directFmt
-		count = directCnt
-		preview = directPreview
-		state.mu.Lock()
-		state.snapshot.ProcessedChunks = len(chunks)
-		state.snapshot.GeneratedSamples = count
-		state.snapshot.Progress = 95.0
-		state.mu.Unlock()
-		state.appendLog(fmt.Sprintf("检测到标准 %s 数据集，免 AI 直接归一化 %d 条样本", format, count))
-	} else {
-		format = "messages"
-		samples, err := s.synthesizeAllSFT(ctx, state, chunks, instruction, sysPrompt)
-		if err != nil {
-			if ctx.Err() != nil {
-				finishErr("cancelled", "转换任务已手动取消")
-				return
-			}
-			finishErr("failed", err.Error())
-			return
-		}
-		if len(samples) == 0 {
-			finishErr("failed", "AI 未能从资料中生成有效问答样本，请检查 AI 接口响应或调整要求")
-			return
-		}
-		var buf bytes.Buffer
-		preview = make([]json.RawMessage, 0, 3)
-		for _, item := range samples {
-			buf.Write(item)
-			buf.WriteByte('\n')
-			if len(preview) < 3 {
-				preview = append(preview, item)
-			}
-		}
-		normalized = buf.Bytes()
-		count = len(samples)
-	}
-
-	if ctx.Err() != nil {
-		finishErr("cancelled", "转换任务已取消")
-		return
-	}
-
-	filename := sanitizeOutputFilename(name) + ".jsonl"
-	ds, err := s.datasets.SaveNormalized(context.Background(), userID, name, filename, format, normalized, count, preview)
-	if err != nil {
-		finishErr("failed", "保存生成的数据集失败: "+err.Error())
-		return
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	state.appendLog(fmt.Sprintf("数据集已入库：%s（%d 条 · %s）", ds.Name, ds.SampleCount, ds.Format))
-	state.mu.Lock()
-	state.snapshot.Status = "succeeded"
-	state.snapshot.Progress = 100.0
-	state.snapshot.DatasetID = ds.ID
-	state.snapshot.DatasetName = ds.Name
-	state.snapshot.GeneratedSamples = ds.SampleCount
-	state.snapshot.FinishedAt = &now
-	state.mu.Unlock()
-}
-
-// synthesizeAllSFT 使用 3 并发调用 OpenAI 兼容接口，将文本/源码切片批量合成为标准 messages 样本。
-func (s *IngestService) synthesizeAllSFT(
-	ctx context.Context,
-	state *ingestTaskState,
-	chunks []SourceChunk,
-	instruction, sysPrompt string,
-) ([]json.RawMessage, error) {
-	const workerCount = 3
-	type chunkResult struct {
-		index   int
-		samples []json.RawMessage
-		err     error
-	}
-
-	jobs := make(chan SourceChunk)
-	results := make(chan chunkResult, len(chunks))
-
-	var wg sync.WaitGroup
-	for w := 0; w < workerCount; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for ch := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				items, err := s.synthesizeChunkSFT(ctx, ch, instruction, sysPrompt, 2)
-				results <- chunkResult{index: ch.Index, samples: items, err: err}
-			}
-		}()
-	}
-
-	go func() {
-		defer close(jobs)
-		for _, ch := range chunks {
-			select {
-			case <-ctx.Done():
-				return
-			case jobs <- ch:
-			}
-		}
-	}()
-
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
-
-	ordered := make([][]json.RawMessage, len(chunks))
-	var (
-		processed   int
-		totalSample int
-		failedCount int
-		lastErr     error
-	)
-
-	for res := range results {
-		processed++
-		if res.err != nil {
-			failedCount++
-			lastErr = res.err
-			state.appendLog(fmt.Sprintf("切片 #%d 生成失败（已跳过）: %v", res.index+1, truncateText(res.err.Error(), 120)))
-		} else {
-			ordered[res.index] = res.samples
-			totalSample += len(res.samples)
-			if processed == 1 || processed%5 == 0 || processed == len(chunks) {
-				state.appendLog(fmt.Sprintf("已完成 %d/%d 个切片，累计生成 %d 条 SFT 样本", processed, len(chunks), totalSample))
-			}
-		}
-		state.mu.Lock()
-		state.snapshot.ProcessedChunks = processed
-		state.snapshot.GeneratedSamples = totalSample
-		state.snapshot.Progress = float64(processed) / float64(len(chunks)) * 95.0
-		state.mu.Unlock()
-	}
-
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	all := make([]json.RawMessage, 0, totalSample)
-	for _, list := range ordered {
-		all = append(all, list...)
-	}
-	if len(all) == 0 && lastErr != nil {
-		return nil, fmt.Errorf("全部 %d 个切片合成均失败，最后错误: %v", failedCount, lastErr)
-	}
-	return all, nil
 }
 
 // classifyWithFallback 优先用 AI 根据用户那段话 + 内容抽样判断 SFT/PT；未配置 AI 时使用本地规则降级。

@@ -48,6 +48,16 @@ async function handleStop(job: TrainJob) {
   }
 }
 
+async function handleResume(job: TrainJob) {
+  errorMsg.value = ''
+  try {
+    await jobApi.resume(job.id)
+    emit('changed')
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '从断点继续训练失败'
+  }
+}
+
 async function handleDelete(job: TrainJob) {
   if (!window.confirm(`确认删除任务「${job.name}」及其输出的 LoRA 文件吗？`)) return
   errorMsg.value = ''
@@ -75,8 +85,10 @@ async function handleDownload(file: ArtifactFile) {
     <section class="panel section-box">
       <div class="section-head">
         <div>
-          <h2>我的训练任务（{{ jobs.length }}）</h2>
-          <p class="desc">仅展示当前登录账号创建的任务，所有 LoRA 产物与日志均存放在独立目录中。</p>
+          <h2>我的训练任务与队列（{{ jobs.length }}）</h2>
+          <p class="desc">
+            支持多任务持久化排队（重启不丢队列）；训练每 25 步自动存 Checkpoint，中断或重启后可点击「从断点继续」手动恢复。
+          </p>
         </div>
         <button type="button" class="btn btn-sm" @click="$emit('changed')">刷新列表</button>
       </div>
@@ -96,7 +108,7 @@ async function handleDownload(file: ArtifactFile) {
               <th>状态</th>
               <th>进度 / Loss</th>
               <th>创建时间</th>
-              <th style="width: 260px">操作</th>
+              <th style="width: 310px">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -113,6 +125,7 @@ async function handleDownload(file: ArtifactFile) {
                 <span class="badge" :class="jobStatusClass(job.status)">
                   {{ jobStatusLabel(job.status) }}
                 </span>
+                <div v-if="job.errorMessage" class="err-hint">{{ job.errorMessage }}</div>
               </td>
               <td class="mono">
                 {{ job.progress.toFixed(0) }}%
@@ -129,6 +142,14 @@ async function handleDownload(file: ArtifactFile) {
                   >
                     效果对比
                   </button>
+                  <button
+                    v-if="job.status === 'failed' || job.status === 'cancelled'"
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    @click="handleResume(job)"
+                  >
+                    从断点继续
+                  </button>
                   <button type="button" class="btn btn-sm" @click="inspectJob(job)">产物与日志</button>
                   <button
                     v-if="job.status === 'running' || job.status === 'queued'"
@@ -136,10 +157,10 @@ async function handleDownload(file: ArtifactFile) {
                     class="btn btn-danger btn-sm"
                     @click="handleStop(job)"
                   >
-                    停止
+                    {{ job.status === 'queued' ? '取消排队' : '停止' }}
                   </button>
                   <button
-                    v-else
+                    v-if="job.status !== 'running'"
                     type="button"
                     class="btn btn-danger btn-sm"
                     @click="handleDelete(job)"
@@ -218,6 +239,15 @@ async function handleDownload(file: ArtifactFile) {
 .sub {
   font-size: 12px;
   color: var(--ink-muted);
+}
+
+.err-hint {
+  margin-top: 4px;
+  max-width: 240px;
+  font-size: 11.5px;
+  color: var(--signal-err);
+  line-height: 1.4;
+  word-break: break-word;
 }
 
 .sub-title {

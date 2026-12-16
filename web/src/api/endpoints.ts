@@ -146,6 +146,14 @@ export const ingestApi = {
     request<{ ok: boolean }>(`/datasets/ingest/tasks/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
     }),
+  resumeTask: (id: string) =>
+    request<{ task: IngestTask }>(`/datasets/ingest/tasks/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+    }),
+  deleteTask: (id: string) =>
+    request<{ ok: boolean }>(`/datasets/ingest/tasks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 }
 
 export const datasetApi = {
@@ -183,6 +191,7 @@ export const jobApi = {
     }),
   get: (id: string) => request<{ job: TrainJob }>(`/jobs/${id}`),
   stop: (id: string) => request<{ ok: boolean }>(`/jobs/${id}/stop`, { method: 'POST' }),
+  resume: (id: string) => request<{ job: TrainJob }>(`/jobs/${id}/resume`, { method: 'POST' }),
   remove: (id: string) => request<{ ok: boolean }>(`/jobs/${id}`, { method: 'DELETE' }),
   logs: (id: string, offset: number) =>
     request<{ content: string; nextOffset: number; eof: boolean }>(
