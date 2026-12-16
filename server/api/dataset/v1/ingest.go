@@ -13,7 +13,9 @@ type AnalyzeIngestReq struct {
 	Instruction string `json:"instruction" dc:"可选，用户自然语言说明（告诉 AI 想让模型学什么）"`
 	GitURL      string `json:"gitUrl" dc:"来源为 git 时的仓库 http/https 地址"`
 	GitBranch   string `json:"gitBranch" dc:"可选，Git 分支名"`
-	GitToken    string `json:"gitToken" dc:"可选，私有仓库访问令牌（不落盘）"`
+	GitUsername string `json:"gitUsername" dc:"可选，私有仓库登录账号（与密码或令牌配合使用，不落盘）"`
+	GitPassword string `json:"gitPassword" dc:"可选，私有仓库登录密码（不落盘）"`
+	GitToken    string `json:"gitToken" dc:"可选，私有仓库访问令牌/密钥（不落盘）"`
 	WebURLs     string `json:"webUrls" dc:"来源为 urls 时的网页链接（每行一个）"`
 }
 

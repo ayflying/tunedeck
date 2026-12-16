@@ -60,6 +60,8 @@ func (c *IngestController) Analyze(ctx context.Context, req *datasetv1.AnalyzeIn
 		Instruction: req.Instruction,
 		GitURL:      req.GitURL,
 		GitBranch:   req.GitBranch,
+		GitUsername: req.GitUsername,
+		GitPassword: req.GitPassword,
 		GitToken:    req.GitToken,
 		WebURLs:     req.WebURLs,
 		Files:       uploaded,

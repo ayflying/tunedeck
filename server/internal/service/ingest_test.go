@@ -207,3 +207,32 @@ func TestIngestAnalyzeAndManualSwitchToPT(t *testing.T) {
 		t.Fatalf("text 格式解析失败: err=%v fmt=%s count=%d", err, fmtName, count)
 	}
 }
+
+func TestBuildGitBasicAuthHeader(t *testing.T) {
+	// 1. 公开仓库：全空返回空头
+	h, secs, err := buildGitBasicAuthHeader("", "", "")
+	if err != nil || h != "" || len(secs) != 0 {
+		t.Fatalf("公开仓库结果异常: h=%q secs=%v err=%v", h, secs, err)
+	}
+
+	// 2. 账号 + 密码认证
+	h2, secs2, err := buildGitBasicAuthHeader("alice", "s3cr3t!", "")
+	if err != nil || !strings.HasPrefix(h2, "Authorization: Basic ") || len(secs2) != 2 {
+		t.Fatalf("账号密码认证结果异常: h=%q secs=%v err=%v", h2, secs2, err)
+	}
+
+	// 3. 仅访问令牌（oauth2:token）
+	h3, secs3, err := buildGitBasicAuthHeader("", "", "tok_123456")
+	if err != nil || !strings.HasPrefix(h3, "Authorization: Basic ") || len(secs3) != 2 {
+		t.Fatalf("令牌认证结果异常: h=%q secs=%v err=%v", h3, secs3, err)
+	}
+
+	// 4. 只填密码未填账号应拦截
+	if _, _, err = buildGitBasicAuthHeader("", "onlypass", ""); err == nil {
+		t.Fatalf("只填密码未填账号应当返回参数错误")
+	}
+	// 5. 只填账号未填密码或令牌应拦截
+	if _, _, err = buildGitBasicAuthHeader("alice", "", ""); err == nil {
+		t.Fatalf("只填账号未填密码应当返回参数错误")
+	}
+}

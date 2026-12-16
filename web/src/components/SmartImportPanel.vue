@@ -9,11 +9,14 @@ const emit = defineEmits<{
 }>()
 
 const sourceType = ref<IngestSourceType>('files')
+const gitAuthMode = ref<'none' | 'password' | 'token'>('none')
 const form = reactive({
   name: '',
   instruction: '',
   gitUrl: '',
   gitBranch: '',
+  gitUsername: '',
+  gitPassword: '',
   gitToken: '',
   webUrls: '',
 })
@@ -57,6 +60,16 @@ async function handleAnalyze() {
     errorMsg.value = '请填写 Git 仓库的 http:// 或 https:// 链接'
     return
   }
+  if (sourceType.value === 'git' && gitAuthMode.value === 'password') {
+    if (!form.gitUsername.trim() || !form.gitPassword.trim()) {
+      errorMsg.value = '使用账号密码认证时，请同时填写 Git 账号与密码'
+      return
+    }
+  }
+  if (sourceType.value === 'git' && gitAuthMode.value === 'token' && !form.gitToken.trim()) {
+    errorMsg.value = '使用令牌认证时，请填写私有仓库访问令牌'
+    return
+  }
   if (sourceType.value === 'urls' && !form.webUrls.trim()) {
     errorMsg.value = '请至少填写一个网页链接'
     return
@@ -70,7 +83,9 @@ async function handleAnalyze() {
       instruction: form.instruction.trim(),
       gitUrl: form.gitUrl.trim(),
       gitBranch: form.gitBranch.trim(),
-      gitToken: form.gitToken.trim(),
+      gitUsername: gitAuthMode.value === 'password' ? form.gitUsername.trim() : '',
+      gitPassword: gitAuthMode.value === 'password' ? form.gitPassword.trim() : '',
+      gitToken: gitAuthMode.value === 'token' ? form.gitToken.trim() : '',
       webUrls: form.webUrls.trim(),
       files: sourceType.value === 'files' ? selectedFiles.value : undefined,
     })
@@ -125,6 +140,7 @@ async function handleStartConvert() {
     activeIdsBefore.add(res.task.id)
     expandedLogTaskId.value = res.task.id
     analysis.value = null
+    form.gitPassword = ''
     form.gitToken = ''
     await fetchTasks()
   } catch (err) {
@@ -286,34 +302,69 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-else-if="sourceType === 'git'" class="grid-3">
-        <div>
-          <label class="field-label" for="ing-git-url">Git 仓库地址（http / https）</label>
-          <input
-            id="ing-git-url"
-            v-model="form.gitUrl"
-            class="input mono"
-            placeholder="例如 https://github.com/org/repo.git"
-          />
+      <div v-else-if="sourceType === 'git'" class="git-box">
+        <div class="grid-3">
+          <div>
+            <label class="field-label" for="ing-git-url">Git 仓库地址（http / https）</label>
+            <input
+              id="ing-git-url"
+              v-model="form.gitUrl"
+              class="input mono"
+              placeholder="例如 https://github.com/org/repo.git"
+            />
+          </div>
+          <div>
+            <label class="field-label" for="ing-git-branch">分支（选填）</label>
+            <input
+              id="ing-git-branch"
+              v-model="form.gitBranch"
+              class="input mono"
+              placeholder="留空拉取默认分支"
+            />
+          </div>
+          <div>
+            <label class="field-label" for="ing-git-auth-mode">认证方式（凭据仅用于本次克隆，不落盘）</label>
+            <select id="ing-git-auth-mode" v-model="gitAuthMode" class="select">
+              <option value="none">公开仓库（免认证）</option>
+              <option value="password">账号密码（Username + Password）</option>
+              <option value="token">访问令牌 / 密钥（Token）</option>
+            </select>
+          </div>
         </div>
-        <div>
-          <label class="field-label" for="ing-git-branch">分支（选填）</label>
-          <input
-            id="ing-git-branch"
-            v-model="form.gitBranch"
-            class="input mono"
-            placeholder="留空拉取默认分支"
-          />
+
+        <div v-if="gitAuthMode === 'password'" class="grid-2" style="margin-top: 12px">
+          <div>
+            <label class="field-label" for="ing-git-user">Git 账号（Username / 邮箱）</label>
+            <input
+              id="ing-git-user"
+              v-model="form.gitUsername"
+              class="input mono"
+              autocomplete="off"
+              placeholder="例如 username 或 user@example.com"
+            />
+          </div>
+          <div>
+            <label class="field-label" for="ing-git-pass">Git 密码（Password，不落盘）</label>
+            <input
+              id="ing-git-pass"
+              v-model="form.gitPassword"
+              class="input mono"
+              type="password"
+              autocomplete="new-password"
+              placeholder="输入登录密码或个人访问密码"
+            />
+          </div>
         </div>
-        <div>
-          <label class="field-label" for="ing-git-token">私有仓库令牌（选填，不落盘）</label>
+
+        <div v-else-if="gitAuthMode === 'token'" style="margin-top: 12px">
+          <label class="field-label" for="ing-git-token">私有仓库令牌 / 密钥（Token，不落盘）</label>
           <input
             id="ing-git-token"
             v-model="form.gitToken"
             class="input mono"
             type="password"
             autocomplete="off"
-            placeholder="公开仓库留空即可"
+            placeholder="填写私有仓库个人访问令牌（Personal Access Token）"
           />
         </div>
       </div>

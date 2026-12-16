@@ -24,6 +24,8 @@ type AnalyzeIngestInput struct {
 	Instruction string
 	GitURL      string
 	GitBranch   string
+	GitUsername string
+	GitPassword string
 	GitToken    string
 	WebURLs     string
 	Files       []UploadedSourceFile
@@ -174,7 +176,7 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 			defaultName = strings.TrimSuffix(path.Base(strings.ReplaceAll(in.Files[0].Filename, "\\", "/")), path.Ext(in.Files[0].Filename))
 		}
 	case "git":
-		summary, err = collectFromGitRepo(ctx, in.GitURL, in.GitBranch, in.GitToken)
+		summary, err = collectFromGitRepo(ctx, in.GitURL, in.GitBranch, in.GitUsername, in.GitPassword, in.GitToken)
 		if err == nil {
 			sourceLabel = strings.TrimSpace(in.GitURL)
 			defaultName = guessRepoName(in.GitURL)

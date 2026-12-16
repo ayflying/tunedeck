@@ -170,8 +170,44 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 	return finalizeCollectSummary(docs, skipped)
 }
 
-// collectFromGitRepo 浅克隆远程 Git 仓库并提取可读源码/文档（支持私有仓库 Token）。
-func collectFromGitRepo(ctx context.Context, rawURL, branch, token string) (*CollectSummary, error) {
+// buildGitBasicAuthHeader 构造 Git HTTPS Basic Auth 头并返回需要脱敏的敏感片段列表。
+// 支持三种私有仓库认证方式：1) 账号+密码；2) 账号+令牌；3) 仅令牌（oauth2:token）。
+func buildGitBasicAuthHeader(username, password, token string) (string, []string, error) {
+	u := strings.TrimSpace(username)
+	p := strings.TrimSpace(password)
+	t := strings.TrimSpace(token)
+
+	if u == "" && p == "" && t == "" {
+		return "", nil, nil
+	}
+	if u != "" && p == "" && t == "" {
+		return "", nil, gerror.NewCode(gcode.CodeInvalidParameter, "填写了 Git 账号时，请同时填写密码或访问令牌")
+	}
+	if u == "" && p != "" && t == "" {
+		return "", nil, gerror.NewCode(gcode.CodeInvalidParameter, "使用账号密码认证时，请同时填写 Git 账号")
+	}
+
+	var (
+		rawCred string
+		secrets []string
+	)
+	if u != "" && p != "" {
+		rawCred = u + ":" + p
+		secrets = append(secrets, p)
+	} else if u != "" && t != "" {
+		rawCred = u + ":" + t
+		secrets = append(secrets, t)
+	} else {
+		rawCred = "oauth2:" + t
+		secrets = append(secrets, t)
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte(rawCred))
+	secrets = append(secrets, basic)
+	return "Authorization: Basic " + basic, secrets, nil
+}
+
+// collectFromGitRepo 浅克隆远程 Git 仓库并提取可读源码/文档（支持令牌/密钥与账号密码认证，凭据不落盘）。
+func collectFromGitRepo(ctx context.Context, rawURL, branch, username, password, token string) (*CollectSummary, error) {
 	repoURL, err := validateRemoteHTTPURL(rawURL, "Git 仓库地址")
 	if err != nil {
 		return nil, err
@@ -179,6 +215,11 @@ func collectFromGitRepo(ctx context.Context, rawURL, branch, token string) (*Col
 	cleanBranch := strings.TrimSpace(branch)
 	if cleanBranch != "" && (!revisionPattern.MatchString(cleanBranch) || strings.HasPrefix(cleanBranch, "-") || strings.Contains(cleanBranch, "..")) {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "Git 分支名格式无效")
+	}
+
+	authHeader, secrets, err := buildGitBasicAuthHeader(username, password, token)
+	if err != nil {
+		return nil, err
 	}
 
 	if _, lookErr := exec.LookPath("git"); lookErr != nil {
@@ -198,10 +239,9 @@ func collectFromGitRepo(ctx context.Context, rawURL, branch, token string) (*Col
 	if cleanBranch != "" {
 		args = append(args, "--branch", cleanBranch)
 	}
-	if cleanTok := strings.TrimSpace(token); cleanTok != "" {
-		// 使用 Basic Auth extraHeader 透传令牌，避免把密钥写入命令行 URL 或磁盘配置。
-		basic := base64.StdEncoding.EncodeToString([]byte("oauth2:" + cleanTok))
-		args = append([]string{"-c", "http.extraHeader=Authorization: Basic " + basic}, args...)
+	if authHeader != "" {
+		// 使用 Basic Auth extraHeader 透传凭据，避免把账号密码或令牌写入命令行 URL 或磁盘配置。
+		args = append([]string{"-c", "http.extraHeader=" + authHeader}, args...)
 	}
 	args = append(args, "--", repoURL, tmpDir)
 
@@ -213,9 +253,11 @@ func collectFromGitRepo(ctx context.Context, rawURL, branch, token string) (*Col
 
 	if runErr := cmd.Run(); runErr != nil {
 		errText := strings.TrimSpace(outBuf.String())
-		// 避免把任何令牌信息回显给前端
-		if cleanTok := strings.TrimSpace(token); cleanTok != "" {
-			errText = strings.ReplaceAll(errText, cleanTok, "***")
+		// 彻底脱敏密码、令牌及 Base64 凭据，禁止回显给前端
+		for _, sec := range secrets {
+			if sec != "" {
+				errText = strings.ReplaceAll(errText, sec, "***")
+			}
 		}
 		return nil, gerror.NewCodef(gcode.CodeOperationFailed, "克隆 Git 仓库失败: %s", truncateText(errText, 240))
 	}

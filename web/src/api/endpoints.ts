@@ -91,6 +91,8 @@ export interface AnalyzeIngestPayload {
   instruction?: string
   gitUrl?: string
   gitBranch?: string
+  gitUsername?: string
+  gitPassword?: string
   gitToken?: string
   webUrls?: string
   files?: File[]
@@ -104,6 +106,8 @@ export const ingestApi = {
     if (payload.instruction) form.append('instruction', payload.instruction)
     if (payload.gitUrl) form.append('gitUrl', payload.gitUrl)
     if (payload.gitBranch) form.append('gitBranch', payload.gitBranch)
+    if (payload.gitUsername) form.append('gitUsername', payload.gitUsername)
+    if (payload.gitPassword) form.append('gitPassword', payload.gitPassword)
     if (payload.gitToken) form.append('gitToken', payload.gitToken)
     if (payload.webUrls) form.append('webUrls', payload.webUrls)
     if (payload.files) {
