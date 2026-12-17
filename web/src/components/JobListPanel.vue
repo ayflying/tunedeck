@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { jobApi } from '@/api/endpoints'
 import { formatBytes, formatTime } from '@/api/http'
+import JobDetailModal from '@/components/JobDetailModal.vue'
 import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
 import type { ArtifactFile, TrainJob } from '@/types/api'
 
@@ -19,13 +20,14 @@ const activeJob = ref<TrainJob | null>(null)
 const artifacts = ref<ArtifactFile[]>([])
 const logContent = ref('')
 const loadingDetail = ref(false)
+const detailErrorMsg = ref('')
 const exportingJobId = ref('')
 const errorMsg = ref('')
 
 async function inspectJob(job: TrainJob) {
   activeJob.value = job
   loadingDetail.value = true
-  errorMsg.value = ''
+  detailErrorMsg.value = ''
   try {
     const [artRes, logRes] = await Promise.all([
       jobApi.artifacts(job.id),
@@ -34,10 +36,20 @@ async function inspectJob(job: TrainJob) {
     artifacts.value = artRes.files
     logContent.value = logRes.content
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '加载任务详情失败'
+    detailErrorMsg.value = err instanceof Error ? err.message : '加载任务详情失败'
   } finally {
     loadingDetail.value = false
   }
+}
+
+function closeDetail() {
+  activeJob.value = null
+  detailErrorMsg.value = ''
+}
+
+function handleGoExportFromModal(jobId: string) {
+  closeDetail()
+  emit('exportJob', jobId)
 }
 
 async function handleStop(job: TrainJob) {
@@ -74,21 +86,28 @@ async function handleDelete(job: TrainJob) {
 
 async function handleDownload(file: ArtifactFile) {
   if (!activeJob.value) return
+  detailErrorMsg.value = ''
   try {
     await jobApi.downloadArtifact(activeJob.value.id, file.relPath, file.name)
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '下载失败'
+    detailErrorMsg.value = err instanceof Error ? err.message : '下载失败'
   }
 }
 
 async function handleExportArchive(job: TrainJob) {
   errorMsg.value = ''
+  detailErrorMsg.value = ''
   exportingJobId.value = job.id
   try {
     const safe = job.name.replace(/[\\/:*?"<>|]+/g, '_').trim() || job.id
     await jobApi.downloadArchive(job.id, `${safe}-lora.zip`)
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '打包导出 LoRA 失败'
+    const msg = err instanceof Error ? err.message : '打包导出 LoRA 失败'
+    if (activeJob.value?.id === job.id) {
+      detailErrorMsg.value = msg
+    } else {
+      errorMsg.value = msg
+    }
   } finally {
     exportingJobId.value = ''
   }
@@ -211,52 +230,19 @@ async function handleExportArchive(job: TrainJob) {
       </div>
     </section>
 
-    <section v-if="activeJob" class="panel section-box">
-      <div class="section-head">
-        <div>
-          <h2>任务详情：{{ activeJob.name }}</h2>
-          <p class="desc mono">容器输出路径：/output/{{ activeJob.outputRelDir }}</p>
-        </div>
-        <div class="row-actions">
-          <button
-            v-if="activeJob.status === 'succeeded'"
-            type="button"
-            class="btn btn-primary btn-sm"
-            @click="emit('exportJob', activeJob.id)"
-          >
-            去融合导出（GGUF/HF）
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
-            :disabled="exportingJobId === activeJob.id"
-            @click="handleExportArchive(activeJob)"
-          >
-            {{ exportingJobId === activeJob.id ? '打包中…' : '一键打包下载 ZIP' }}
-          </button>
-          <button type="button" class="btn btn-sm" @click="activeJob = null">关闭详情</button>
-        </div>
-      </div>
-
-      <div v-if="loadingDetail" class="desc">加载产物与日志中…</div>
-
-      <template v-else>
-        <h3 class="sub-title">产出文件（{{ artifacts.length }}）</h3>
-        <div v-if="artifacts.length === 0" class="desc">当前输出目录尚无权重文件。</div>
-        <div v-else class="artifact-list">
-          <div v-for="file in artifacts" :key="file.relPath" class="artifact-row">
-            <span class="mono">{{ file.relPath }}</span>
-            <div class="row-actions">
-              <span class="mono sub">{{ formatBytes(file.sizeBytes) }}</span>
-              <button type="button" class="btn btn-sm" @click="handleDownload(file)">下载</button>
-            </div>
-          </div>
-        </div>
-
-        <h3 class="sub-title" style="margin-top: 16px">训练日志</h3>
-        <pre class="log-box mono">{{ logContent || '暂无日志输出' }}</pre>
-      </template>
-    </section>
+    <JobDetailModal
+      :job="activeJob"
+      :artifacts="artifacts"
+      :log-content="logContent"
+      :loading="loadingDetail"
+      :exporting="Boolean(activeJob && exportingJobId === activeJob.id)"
+      :error-msg="detailErrorMsg"
+      @close="closeDetail"
+      @refresh="activeJob && inspectJob(activeJob)"
+      @download-file="handleDownload"
+      @export-archive="handleExportArchive"
+      @go-export="handleGoExportFromModal"
+    />
   </div>
 </template>
 
@@ -360,36 +346,5 @@ async function handleExportArchive(job: TrainJob) {
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-sm);
   color: var(--ink-secondary);
-}
-
-.artifact-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.artifact-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 10px;
-  border: 1px solid var(--line-subtle);
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-}
-
-.log-box {
-  margin: 0;
-  padding: 14px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-console);
-  color: var(--ink-console);
-  font-size: 12.5px;
-  max-height: 360px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 </style>
