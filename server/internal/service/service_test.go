@@ -112,3 +112,38 @@ func TestParseTrainLogFile(t *testing.T) {
 		t.Fatalf("累计词元或训练阶段解析异常: %+v", metrics.Speed)
 	}
 }
+
+func TestParseTrainLogFileTransformersV5QuotedAndIgnoreLoadingBar(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "train_v5.log")
+	sampleLog := strings.Join([]string{
+		`Loading weights: 100%|██████████| 760/760 [00:09<00:00, 82.87it/s]`,
+		`Converting format of dataset: 100%|██████████| 1814/1814 [00:00<00:00, 3400.00 examples/s]`,
+		`Running tokenizer on dataset: 100%|██████████| 1814/1814 [00:01<00:00, 1200.00 examples/s]`,
+		`[INFO|trainer.py:1469] >> ***** Running training *****`,
+		`[INFO|trainer.py:1478] >>   Total optimization steps = 297`,
+		`  0%|          | 0/297 [00:00<?, ?it/s]` + "\r" + `  0%|          | 1/297 [00:28<2:20:09, 28.41s/it]`,
+		`{'loss': '1.007', 'grad_norm': '0.6737', 'learning_rate': '1.5e-05', 'epoch': '0.01018'}`,
+	}, "\n")
+	if err := os.WriteFile(logFile, []byte(sampleLog), 0o644); err != nil {
+		t.Fatalf("写入测试日志失败: %v", err)
+	}
+	metrics := ParseTrainLogFile(logFile, LogParseContext{
+		EffectiveBatchSize: 8,
+		AvgTokensPerSample: 600,
+		TotalSteps:         0,
+		JobStatus:          "running",
+	})
+	if len(metrics.LossCurve) != 1 {
+		t.Fatalf("期望解析出 1 个 Transformers 5.x 引号 Loss 点，实际 %d", len(metrics.LossCurve))
+	}
+	pt := metrics.LossCurve[0]
+	if pt.Step != 1 || pt.Loss != 1.007 || pt.GradNorm != 0.6737 || pt.LearningRate != 1.5e-05 {
+		t.Fatalf("Transformers 5.x 引号数值解析异常: %+v", pt)
+	}
+	if pt.TokensPerSec <= 0 || pt.TokensPerSec > 5000 {
+		t.Fatalf("不应把 Loading weights 82.87it/s 误算入吞吐，实际 TokensPerSec=%.2f", pt.TokensPerSec)
+	}
+	if metrics.Speed.SecPerStep != 28.41 || metrics.Speed.TotalTokensEst != int64(297*8*600) {
+		t.Fatalf("应按真实训练步数 297 与 28.41s/it 计算，实际: %+v", metrics.Speed)
+	}
+}

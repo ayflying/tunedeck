@@ -121,11 +121,28 @@ class TestTrainerJobRunner(unittest.TestCase):
 
     def test_parse_progress_line(self) -> None:
         st = JobState(job_id="j1", status="running")
+        # 权重加载与分词进度条不得污染训练步数与进度
+        parse_progress_line("Loading weights: 100%|████| 760/760 [00:09<00:00, 82.87it/s]", st)
+        parse_progress_line("Running tokenizer on dataset: 100%|████| 1814/1814 [00:01<00:00, 1200it/s]", st)
+        self.assertEqual(st.current_step, 0)
+        self.assertEqual(st.total_steps, 0)
+        self.assertAlmostEqual(st.progress, 0.0)
+
         parse_progress_line(" 15/30 [00:45<00:45] {'loss': 1.2345, 'epoch': 1.5}", st)
         self.assertEqual(st.current_step, 15)
         self.assertEqual(st.total_steps, 30)
         self.assertAlmostEqual(st.progress, 50.0)
         self.assertAlmostEqual(st.current_loss, 1.2345)
+
+        # 兼容 Transformers 5.x 引号包裹的 loss 字符串与 Total optimization steps
+        st2 = JobState(job_id="j2", status="running")
+        parse_progress_line("  Total optimization steps = 297", st2)
+        self.assertEqual(st2.total_steps, 297)
+        parse_progress_line("  0%| | 0/297 [00:00<?, ?it/s]\r  0%| | 1/297 [00:28<2:20:09, 28.41s/it]", st2)
+        parse_progress_line("{'loss': '1.007', 'grad_norm': '0.6737', 'learning_rate': '0', 'epoch': '0.01018'}", st2)
+        self.assertEqual(st2.current_step, 1)
+        self.assertEqual(st2.total_steps, 297)
+        self.assertAlmostEqual(st2.current_loss, 1.007)
 
     def test_compare_prompt_and_path_guard(self) -> None:
         class DummyTok:

@@ -57,18 +57,51 @@ type LogParseContext struct {
 }
 
 var (
-	reLossVal      = regexp.MustCompile(`['"]loss['"]\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
-	reEpochVal     = regexp.MustCompile(`['"]epoch['"]\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
-	reLRVal        = regexp.MustCompile(`['"]learning_rate['"]\s*:\s*([0-9eE.+\-]+)`)
-	reGradNormVal  = regexp.MustCompile(`['"]grad_norm['"]\s*:\s*([0-9eE.+\-]+)`)
-	reTrainSps     = regexp.MustCompile(`['"]train_samples_per_second['"]\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
-	reTrainTps     = regexp.MustCompile(`['"]train_tokens_per_second['"]\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+	// 兼容 Transformers 4.x（裸数字）与 5.x（单/双引号包裹字符串）及科学计数法日志格式。
+	reLossVal      = regexp.MustCompile(`['"]loss['"]\s*:\s*['"]?([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)['"]?`)
+	reEpochVal     = regexp.MustCompile(`['"]epoch['"]\s*:\s*['"]?([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)['"]?`)
+	reLRVal        = regexp.MustCompile(`['"]learning_rate['"]\s*:\s*['"]?([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)['"]?`)
+	reGradNormVal  = regexp.MustCompile(`['"]grad_norm['"]\s*:\s*['"]?([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)['"]?`)
+	reTrainSps     = regexp.MustCompile(`['"]train_samples_per_second['"]\s*:\s*['"]?([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)['"]?`)
+	reTrainTps     = regexp.MustCompile(`['"]train_tokens_per_second['"]\s*:\s*['"]?([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)['"]?`)
+	reTotalOptStep = regexp.MustCompile(`Total optimization steps\s*=\s*(\d+)`)
 	reStepPair     = regexp.MustCompile(`\b(\d+)\s*/\s*(\d+)\s*\[`)
 	reRateItS      = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)\s*it/s`)
 	reRateSIt      = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)\s*s/it`)
 	reElapsedClock = regexp.MustCompile(`\[\s*(?:(\d+):)?(\d+):(\d+)\s*<`)
 	reEtaClock     = regexp.MustCompile(`<\s*(?:(\d+):)?(\d+):(\d+)`)
 )
+
+// isNonTrainingProgressLine 判断一行是否为权重加载、数据集转换或分词阶段的 tqdm 进度条，
+// 避免将 "Loading weights: 100%|...| 760/760 [00:09<00:00, 82.87it/s]" 误认作训练步数与吞吐。
+func isNonTrainingProgressLine(line string) bool {
+	lower := strings.ToLower(line)
+	for _, kw := range []string{
+		"loading weights",
+		"loading checkpoint",
+		"converting format",
+		"running tokenizer",
+		"generating ",
+		"downloading",
+		"fetching ",
+		"packing ",
+		"preprocessing",
+		"saving ",
+		"map (",
+		"examples [",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	if pctIdx := strings.Index(line, "%|"); pctIdx > 0 {
+		prefix := strings.TrimSpace(line[:pctIdx])
+		if strings.Contains(prefix, ":") {
+			return true
+		}
+	}
+	return false
+}
 
 // EstimateDatasetAvgTokens 抽样估算数据集每条样本的平均 token 数（上限为 cutoffLen）。
 // 中日韩字符按 0.85 token/字，英文与符号按 0.30 token/字符估算，足够贴近 Qwen/Llama 分词器实际长度。
@@ -166,87 +199,103 @@ func ParseTrainLogFile(path string, ctxInfo LogParseContext) ParsedLogMetrics {
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			tailBuf = append(tailBuf, trimmed)
-			if len(tailBuf) > 16 {
-				tailBuf = tailBuf[len(tailBuf)-16:]
+		rawLine := scanner.Text()
+		for _, line := range strings.Split(rawLine, "\r") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" {
+				tailBuf = append(tailBuf, trimmed)
+				if len(tailBuf) > 16 {
+					tailBuf = tailBuf[len(tailBuf)-16:]
+				}
+				phase = advancePhase(phase, trimmed)
 			}
-			phase = advancePhase(phase, trimmed)
-		}
 
-		if m := reStepPair.FindStringSubmatch(line); len(m) == 3 {
-			c, _ := strconv.Atoi(m[1])
-			t, _ := strconv.Atoi(m[2])
-			if t > 0 && c <= t {
-				curStep = c
-				totSteps = t
+			if m := reTotalOptStep.FindStringSubmatch(line); len(m) == 2 {
+				if t, pErr := strconv.Atoi(m[1]); pErr == nil && t > 0 {
+					totSteps = t
+					curStep = 0
+					speed.StepsPerSec = 0
+					speed.SecPerStep = 0
+					speed.ElapsedSeconds = 0
+					speed.EtaSeconds = 0
+				}
+			}
+
+			if !isNonTrainingProgressLine(line) {
+				if m := reStepPair.FindStringSubmatch(line); len(m) == 3 {
+					c, _ := strconv.Atoi(m[1])
+					t, _ := strconv.Atoi(m[2])
+					if t > 0 && c <= t {
+						curStep = c
+						totSteps = t
+						phase = "training"
+					}
+				}
+				if m := reElapsedClock.FindStringSubmatch(line); len(m) == 4 {
+					speed.ElapsedSeconds = parseClockSeconds(m[1], m[2], m[3])
+				}
+				if m := reEtaClock.FindStringSubmatch(line); len(m) == 4 {
+					speed.EtaSeconds = parseClockSeconds(m[1], m[2], m[3])
+				}
+				if m := reRateItS.FindStringSubmatch(line); len(m) == 2 {
+					if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
+						speed.StepsPerSec = roundTo(v, 3)
+						speed.SecPerStep = roundTo(1.0/v, 2)
+					}
+				} else if m := reRateSIt.FindStringSubmatch(line); len(m) == 2 {
+					if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
+						speed.SecPerStep = roundTo(v, 2)
+						speed.StepsPerSec = roundTo(1.0/v, 3)
+					}
+				}
+			}
+
+			if m := reTrainSps.FindStringSubmatch(line); len(m) == 2 {
+				if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
+					exactSps = v
+				}
+			}
+			if m := reTrainTps.FindStringSubmatch(line); len(m) == 2 {
+				if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
+					exactTps = v
+				}
+			}
+
+			if lm := reLossVal.FindStringSubmatch(line); len(lm) == 2 {
+				lossVal, pErr := strconv.ParseFloat(lm[1], 64)
+				if pErr != nil {
+					continue
+				}
 				phase = "training"
-			}
-		}
-		if m := reElapsedClock.FindStringSubmatch(line); len(m) == 4 {
-			speed.ElapsedSeconds = parseClockSeconds(m[1], m[2], m[3])
-		}
-		if m := reEtaClock.FindStringSubmatch(line); len(m) == 4 {
-			speed.EtaSeconds = parseClockSeconds(m[1], m[2], m[3])
-		}
-		if m := reRateItS.FindStringSubmatch(line); len(m) == 2 {
-			if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
-				speed.StepsPerSec = roundTo(v, 3)
-				speed.SecPerStep = roundTo(1.0/v, 2)
-			}
-		} else if m := reRateSIt.FindStringSubmatch(line); len(m) == 2 {
-			if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
-				speed.SecPerStep = roundTo(v, 2)
-				speed.StepsPerSec = roundTo(1.0/v, 3)
-			}
-		}
-		if m := reTrainSps.FindStringSubmatch(line); len(m) == 2 {
-			if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
-				exactSps = v
-			}
-		}
-		if m := reTrainTps.FindStringSubmatch(line); len(m) == 2 {
-			if v, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && v > 0 {
-				exactTps = v
-			}
-		}
+				step := curStep
+				if step <= lastStep {
+					step = lastStep + 1
+				}
+				lastStep = step
 
-		if lm := reLossVal.FindStringSubmatch(line); len(lm) == 2 {
-			lossVal, pErr := strconv.ParseFloat(lm[1], 64)
-			if pErr != nil {
-				continue
+				curSps := speed.StepsPerSec * float64(ctxInfo.EffectiveBatchSize)
+				curTps := curSps * float64(ctxInfo.AvgTokensPerSample)
+				pt := LossPoint{
+					Step:          step,
+					Loss:          roundTo(lossVal, 4),
+					StepsPerSec:   speed.StepsPerSec,
+					SamplesPerSec: roundTo(curSps, 2),
+					TokensPerSec:  roundTo(curTps, 1),
+				}
+				if em := reEpochVal.FindStringSubmatch(line); len(em) == 2 {
+					pt.Epoch, _ = strconv.ParseFloat(em[1], 64)
+					speed.CurrentEpoch = roundTo(pt.Epoch, 2)
+				}
+				if lrm := reLRVal.FindStringSubmatch(line); len(lrm) == 2 {
+					pt.LearningRate, _ = strconv.ParseFloat(lrm[1], 64)
+					speed.CurrentLR = pt.LearningRate
+				}
+				if gm := reGradNormVal.FindStringSubmatch(line); len(gm) == 2 {
+					pt.GradNorm, _ = strconv.ParseFloat(gm[1], 64)
+					speed.CurrentGradNorm = roundTo(pt.GradNorm, 4)
+				}
+				rawCurve = append(rawCurve, pt)
 			}
-			phase = "training"
-			step := curStep
-			if step <= lastStep {
-				step = lastStep + 1
-			}
-			lastStep = step
-
-			curSps := speed.StepsPerSec * float64(ctxInfo.EffectiveBatchSize)
-			curTps := curSps * float64(ctxInfo.AvgTokensPerSample)
-			pt := LossPoint{
-				Step:          step,
-				Loss:          roundTo(lossVal, 4),
-				StepsPerSec:   speed.StepsPerSec,
-				SamplesPerSec: roundTo(curSps, 2),
-				TokensPerSec:  roundTo(curTps, 1),
-			}
-			if em := reEpochVal.FindStringSubmatch(line); len(em) == 2 {
-				pt.Epoch, _ = strconv.ParseFloat(em[1], 64)
-				speed.CurrentEpoch = roundTo(pt.Epoch, 2)
-			}
-			if lrm := reLRVal.FindStringSubmatch(line); len(lrm) == 2 {
-				pt.LearningRate, _ = strconv.ParseFloat(lrm[1], 64)
-				speed.CurrentLR = pt.LearningRate
-			}
-			if gm := reGradNormVal.FindStringSubmatch(line); len(gm) == 2 {
-				pt.GradNorm, _ = strconv.ParseFloat(gm[1], 64)
-				speed.CurrentGradNorm = roundTo(pt.GradNorm, 4)
-			}
-			rawCurve = append(rawCurve, pt)
 		}
 	}
 

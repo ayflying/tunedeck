@@ -13,9 +13,35 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# 匹配 HuggingFace Trainer 输出的 loss 字典与 tqdm 进度（如 12/27）
-_LOSS_RE = re.compile(r"['\"]loss['\"]\s*:\s*([0-9]+(?:\.[0-9]+)?)")
+# 匹配 HuggingFace Trainer 输出的 loss 字典（兼容 4.x 裸数字与 5.x 引号字符串）与训练 tqdm 进度（如 12/27）
+_LOSS_RE = re.compile(r"['\"]loss['\"]\s*:\s*['\"]?([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)['\"]?")
 _STEP_RE = re.compile(r"\b(\d+)\s*/\s*(\d+)\s*\[")
+_TOTAL_STEPS_RE = re.compile(r"Total optimization steps\s*=\s*(\d+)")
+_NON_TRAIN_PROGRESS_KEYWORDS = (
+    "loading weights",
+    "loading checkpoint",
+    "converting format",
+    "running tokenizer",
+    "generating ",
+    "downloading",
+    "fetching ",
+    "packing ",
+    "preprocessing",
+    "saving ",
+    "map (",
+    "examples [",
+)
+
+
+def _is_non_training_progress_line(line: str) -> bool:
+    """识别权重加载、分词与数据集转换阶段的 tqdm 进度条，避免误当成训练步数。"""
+    lower = line.lower()
+    if any(kw in lower for kw in _NON_TRAIN_PROGRESS_KEYWORDS):
+        return True
+    pct_idx = line.find("%|")
+    if pct_idx > 0 and ":" in line[:pct_idx]:
+        return True
+    return False
 
 
 @dataclass
@@ -206,8 +232,8 @@ def render_train_yaml(
         "save_total_limit: 2",
         "plot_loss: false",
         f"overwrite_output_dir: {'false' if resume_checkpoint is not None else 'true'}",
-        f"per_device_train_batch_size: {int(hp.get('perDeviceBatchSize', 2))}",
-        f"gradient_accumulation_steps: {int(hp.get('gradientAccumulation', 4))}",
+        f"per_device_train_batch_size: {int(hp.get('perDeviceBatchSize', 1))}",
+        f"gradient_accumulation_steps: {int(hp.get('gradientAccumulation', 8))}",
         f"learning_rate: {float(hp.get('learningRate', 1e-4))}",
         f"num_train_epochs: {float(hp.get('numTrainEpochs', 3.0))}",
         "lr_scheduler_type: cosine",
@@ -235,21 +261,32 @@ def render_train_yaml(
 
 
 def parse_progress_line(line: str, state: JobState) -> None:
-    """从单行训练日志中提取 step 与 loss，更新实时进度。"""
-    step_match = _STEP_RE.search(line)
-    loss_match = _LOSS_RE.search(line)
-    if not step_match and not loss_match:
-        return
-    with state.lock:
-        if step_match:
-            cur = int(step_match.group(1))
-            total = int(step_match.group(2))
-            if total > 0 and cur <= total:
-                state.current_step = cur
-                state.total_steps = total
-                state.progress = min(99.0, (cur / total) * 100.0)
-        if loss_match:
-            state.current_loss = float(loss_match.group(1))
+    """从单行训练日志（支持 \\r 覆盖帧）中提取真实训练 step 与 loss，忽略权重加载与分词进度条。"""
+    for seg in line.split("\r"):
+        total_match = _TOTAL_STEPS_RE.search(seg)
+        if total_match:
+            total = int(total_match.group(1))
+            if total > 0:
+                with state.lock:
+                    state.total_steps = total
+                    state.current_step = 0
+                    state.progress = 0.0
+            continue
+
+        step_match = None if _is_non_training_progress_line(seg) else _STEP_RE.search(seg)
+        loss_match = _LOSS_RE.search(seg)
+        if not step_match and not loss_match:
+            continue
+        with state.lock:
+            if step_match:
+                cur = int(step_match.group(1))
+                total = int(step_match.group(2))
+                if total > 0 and cur <= total:
+                    state.current_step = cur
+                    state.total_steps = total
+                    state.progress = min(99.0, (cur / total) * 100.0)
+            if loss_match:
+                state.current_loss = float(loss_match.group(1))
 
 
 class JobManager:
@@ -365,6 +402,8 @@ class JobManager:
             env = os.environ.copy()
             env.setdefault("PYTHONUNBUFFERED", "1")
             env.setdefault("FORCE_TORCHRUN", "0")
+            # 启用 PyTorch 可扩展显存段，显著缓解 24GB 显卡训练 9B+ 大词表模型时的显存碎片与 OOM。
+            env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
             # 若复用宿主机 /work/venv，把对应 bin 目录置前确保子进程工具链一致。
             cli_dir = str(Path(cli_bin).parent)
             env["PATH"] = f"{cli_dir}:{env.get('PATH', '')}"
