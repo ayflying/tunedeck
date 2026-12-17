@@ -7,7 +7,6 @@ import (
 
 const (
 	defaultChunkTargetChars = 2800
-	maxChunksPerImport      = 300
 )
 
 // SourceChunk 表示切分后的单个可训练/可合成文本块，保留来源路径上下文。
@@ -18,7 +17,8 @@ type SourceChunk struct {
 	Content    string `json:"content"`
 }
 
-// buildSourceChunks 将采集文档按换行与空行边界切分为适合 PT 训练或 AI SFT 合成的片段。
+// buildSourceChunks 将采集文档全量按换行边界切分为适合 PT 训练或 AI SFT 合成的片段。
+// 不再硬截断切片数，确保大型代码仓库完整纳入；若用户想控 AI Token 预算，在转换阶段按 maxChunks 可选限流。
 func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
 	if targetChars <= 400 {
 		targetChars = defaultChunkTargetChars
@@ -26,9 +26,6 @@ func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
 	chunks := make([]SourceChunk, 0, len(docs))
 
 	for _, doc := range docs {
-		if len(chunks) >= maxChunksPerImport {
-			return chunks
-		}
 		// Git 提交记录本身已是高度凝练的“需求 + Diff”单元，尽量保持完整单块不拆碎。
 		if doc.Kind == "commit" {
 			chunks = append(chunks, SourceChunk{
@@ -42,9 +39,6 @@ func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
 		header := formatSourceHeader(doc)
 		bodyParts := splitByLinesWithBudget(doc.Content, targetChars)
 		for partIdx, part := range bodyParts {
-			if len(chunks) >= maxChunksPerImport {
-				return chunks
-			}
 			text := header + "\n" + part
 			if len(bodyParts) > 1 {
 				text = fmt.Sprintf("%s (part %d/%d)\n%s", header, partIdx+1, len(bodyParts), part)
@@ -58,6 +52,16 @@ func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
 		}
 	}
 	return chunks
+}
+
+// applyChunkLimit 按用户可选上限截取前 N 个切片；maxChunks <= 0 表示不限制、处理全部切片。
+func applyChunkLimit(chunks []SourceChunk, maxChunks int) []SourceChunk {
+	if maxChunks <= 0 || maxChunks >= len(chunks) {
+		return chunks
+	}
+	out := make([]SourceChunk, maxChunks)
+	copy(out, chunks[:maxChunks])
+	return out
 }
 
 func formatSourceHeader(doc SourceDoc) string {

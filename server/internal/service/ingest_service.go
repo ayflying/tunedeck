@@ -42,6 +42,8 @@ type IngestAnalysisView struct {
 	SourceLabel       string            `json:"sourceLabel"`
 	TotalFiles        int               `json:"totalFiles"`
 	SkippedFiles      int               `json:"skippedFiles"`
+	TruncatedFiles    int               `json:"truncatedFiles"`
+	TruncationNotice  string            `json:"truncationNotice,omitempty"`
 	TotalChars        int               `json:"totalChars"`
 	TotalChunks       int               `json:"totalChunks"`
 	CommitCount       int               `json:"commitCount"`
@@ -55,6 +57,7 @@ type IngestAnalysisView struct {
 	SystemPrompt      string            `json:"systemPrompt"`
 	Instruction       string            `json:"instruction"`
 	EstimatedSamples  int               `json:"estimatedSamples"`
+	EstimatedAICalls  int               `json:"estimatedAiCalls"`
 	PreviewSamples    []json.RawMessage `json:"previewSamples"`
 	PreviewWarning    string            `json:"previewWarning,omitempty"`
 }
@@ -74,6 +77,7 @@ type StartConvertInput struct {
 	Instruction  string
 	SystemPrompt string
 	UseAI        *bool
+	MaxChunks    int // 可选：最大处理切片数，<=0 表示不限制、处理全部切片
 }
 
 // IngestTaskSnapshot 描述一个异步资料格式化任务的实时进度与日志。
@@ -579,11 +583,17 @@ func (s *IngestService) toAnalysisView(
 	warning string,
 ) *IngestAnalysisView {
 	est := len(sess.Chunks)
+	estAICalls := 0
 	if stage == "sft" {
-		if !useAI && sess.CommitCount > 0 {
+		if _, _, directCnt, _, isDirect := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction); isDirect {
+			est = directCnt
+			estAICalls = 0
+		} else if !useAI && sess.CommitCount > 0 {
 			est = sess.CommitCount
+			estAICalls = 0
 		} else {
 			est = len(sess.Chunks) * 2
+			estAICalls = len(sess.Chunks)
 		}
 	}
 	if previews == nil {
@@ -596,6 +606,8 @@ func (s *IngestService) toAnalysisView(
 		SourceLabel:       sess.SourceLabel,
 		TotalFiles:        sess.Summary.TotalFiles,
 		SkippedFiles:      sess.Summary.SkippedFiles,
+		TruncatedFiles:    sess.Summary.TruncatedFiles,
+		TruncationNotice:  sess.Summary.TruncationNotice,
 		TotalChars:        sess.Summary.TotalChars,
 		TotalChunks:       len(sess.Chunks),
 		CommitCount:       sess.CommitCount,
@@ -609,6 +621,7 @@ func (s *IngestService) toAnalysisView(
 		SystemPrompt:      sysPrompt,
 		Instruction:       instruction,
 		EstimatedSamples:  est,
+		EstimatedAICalls:  estAICalls,
 		PreviewSamples:    previews,
 		PreviewWarning:    warning,
 	}

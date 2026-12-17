@@ -42,6 +42,7 @@ type StartConvertIngestReq struct {
 	Instruction  string `json:"instruction"`
 	SystemPrompt string `json:"systemPrompt"`
 	UseAI        *bool  `json:"useAi" dc:"可选，SFT 模式下是否由 AI 润色；设为 false 可从 Git 提交记录零成本直出"`
+	MaxChunks    int    `json:"maxChunks" dc:"可选，最大处理切片数；留空或 0 表示不限制、处理全部切片"`
 }
 
 type IngestTaskRes struct {

@@ -41,8 +41,8 @@ func (c *IngestController) Analyze(ctx context.Context, req *datasetv1.AnalyzeIn
 			if openErr != nil {
 				return nil, gerror.Wrapf(openErr, "打开上传文件 %s 失败", uf.Filename)
 			}
-			// 单文件/ZIP 最大读取 121MB 留给服务层做精确上限提示
-			raw, readErr := io.ReadAll(io.LimitReader(f, 121*1024*1024))
+			// 单文件/ZIP 最大读取 201MB 留给服务层做精确上限提示
+			raw, readErr := io.ReadAll(io.LimitReader(f, 201*1024*1024))
 			_ = f.Close()
 			if readErr != nil {
 				return nil, gerror.Wrapf(readErr, "读取上传文件 %s 失败", uf.Filename)
@@ -102,6 +102,7 @@ func (c *IngestController) StartConvert(ctx context.Context, req *datasetv1.Star
 		Instruction:  req.Instruction,
 		SystemPrompt: req.SystemPrompt,
 		UseAI:        req.UseAI,
+		MaxChunks:    req.MaxChunks,
 	})
 	if err != nil {
 		return nil, err

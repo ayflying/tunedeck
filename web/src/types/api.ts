@@ -211,6 +211,8 @@ export interface IngestAnalysis {
   sourceLabel: string
   totalFiles: number
   skippedFiles: number
+  truncatedFiles?: number
+  truncationNotice?: string
   totalChars: number
   totalChunks: number
   commitCount: number
@@ -224,6 +226,7 @@ export interface IngestAnalysis {
   systemPrompt: string
   instruction: string
   estimatedSamples: number
+  estimatedAiCalls?: number
   previewSamples: unknown[]
   previewWarning?: string
 }

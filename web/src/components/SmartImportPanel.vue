@@ -36,6 +36,45 @@ const editUseAi = ref(true)
 const editName = ref('')
 const editInstruction = ref('')
 const editSystemPrompt = ref('')
+// 可选切片上限：留空或 0 表示不限制、处理全部切片
+const editMaxChunks = ref<string>('')
+
+const parsedMaxChunks = computed(() => {
+  const n = Number(editMaxChunks.value)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return Math.floor(n)
+})
+
+const effectiveChunkCount = computed(() => {
+  if (!analysis.value) return 0
+  const total = analysis.value.totalChunks
+  if (parsedMaxChunks.value > 0 && parsedMaxChunks.value < total) {
+    return parsedMaxChunks.value
+  }
+  return total
+})
+
+const effectiveAiCalls = computed(() => {
+  if (!analysis.value) return 0
+  if ((analysis.value.estimatedAiCalls ?? 0) <= 0) return 0
+  return effectiveChunkCount.value
+})
+
+const effectiveEstimatedSamples = computed(() => {
+  if (!analysis.value) return 0
+  const total = analysis.value.totalChunks
+  if (total <= 0) return 0
+  if (parsedMaxChunks.value <= 0 || parsedMaxChunks.value >= total) {
+    return analysis.value.estimatedSamples
+  }
+  if (editStage.value === 'pt') {
+    return effectiveChunkCount.value
+  }
+  if (effectiveAiCalls.value > 0) {
+    return effectiveChunkCount.value * 2
+  }
+  return Math.min(analysis.value.estimatedSamples, effectiveChunkCount.value)
+})
 
 // 后台转换任务列表
 const tasks = ref<IngestTask[]>([])
@@ -96,7 +135,7 @@ async function handleAnalyze() {
       webUrls: form.webUrls.trim(),
       files: sourceType.value === 'files' ? selectedFiles.value : undefined,
     })
-    applyAnalysis(res.analysis)
+    applyAnalysis(res.analysis, true)
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '采集与智能分析失败'
   } finally {
@@ -104,13 +143,16 @@ async function handleAnalyze() {
   }
 }
 
-function applyAnalysis(data: IngestAnalysis) {
+function applyAnalysis(data: IngestAnalysis, resetLimit = false) {
   analysis.value = data
   editStage.value = data.recommendedStage === 'pt' ? 'pt' : 'sft'
   editUseAi.value = data.useAi
   editName.value = data.name
   editInstruction.value = data.instruction
   editSystemPrompt.value = data.systemPrompt
+  if (resetLimit) {
+    editMaxChunks.value = ''
+  }
 }
 
 async function handleRePreview(targetStage?: 'sft' | 'pt', targetUseAi?: boolean) {
@@ -130,7 +172,7 @@ async function handleRePreview(targetStage?: 'sft' | 'pt', targetUseAi?: boolean
       systemPrompt: editSystemPrompt.value.trim(),
       useAi: editUseAi.value,
     })
-    applyAnalysis(res.analysis)
+    applyAnalysis(res.analysis, false)
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '重新试转预览失败'
   } finally {
@@ -149,6 +191,7 @@ async function handleStartConvert() {
       instruction: editInstruction.value.trim(),
       systemPrompt: editSystemPrompt.value.trim(),
       useAi: editUseAi.value,
+      maxChunks: parsedMaxChunks.value > 0 ? parsedMaxChunks.value : undefined,
     })
     activeIdsBefore.add(res.task.id)
     expandedLogTaskId.value = res.task.id
@@ -489,11 +532,20 @@ onUnmounted(() => {
             <span>来源：{{ analysis.sourceLabel }}</span>
             <span>有效文件：{{ analysis.totalFiles }}（已过滤噪音 {{ analysis.skippedFiles }}）</span>
             <span>总字符：{{ analysis.totalChars.toLocaleString() }}</span>
-            <span>切分块数：{{ analysis.totalChunks }}</span>
-            <span>预计样本：约 {{ analysis.estimatedSamples }} 条</span>
+            <span>切分块数：{{ effectiveChunkCount }} / {{ analysis.totalChunks }}</span>
+            <span>预计样本：约 {{ effectiveEstimatedSamples }} 条</span>
+            <span>
+              预计调 AI：{{
+                effectiveAiCalls > 0 ? `约 ${effectiveAiCalls} 次` : '0 次（零 Token）'
+              }}
+            </span>
           </div>
         </div>
         <button type="button" class="btn btn-sm" @click="analysis = null">关闭预览</button>
+      </div>
+
+      <div v-if="analysis.truncationNotice" class="alert-warn">
+        {{ analysis.truncationNotice }}
       </div>
 
       <div class="reason-banner">
@@ -528,10 +580,24 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="edit-grid">
+      <div class="edit-grid" :class="{ 'edit-grid-3': editStage === 'sft' }">
         <div>
           <label class="field-label" for="rev-name">入库数据集名称</label>
           <input id="rev-name" v-model="editName" class="input" />
+        </div>
+        <div>
+          <label class="field-label" for="rev-max-chunks">
+            最大处理切片数（留空或 0 表示全部 {{ analysis.totalChunks }} 块）
+          </label>
+          <input
+            id="rev-max-chunks"
+            v-model="editMaxChunks"
+            type="number"
+            min="0"
+            :max="analysis.totalChunks"
+            class="input mono"
+            placeholder="留空 = 不限制（处理全量）"
+          />
         </div>
         <div v-if="editStage === 'sft'">
           <label class="field-label" for="rev-sys">系统角色提示词（System Prompt，可修改）</label>
@@ -601,7 +667,9 @@ onUnmounted(() => {
           {{
             converting
               ? '正在启动…'
-              : `确认采用 ${editStage.toUpperCase()} 模式，全量生成数据集`
+              : effectiveChunkCount < analysis.totalChunks
+                ? `确认采用 ${editStage.toUpperCase()} 模式，处理前 ${effectiveChunkCount}/${analysis.totalChunks} 块`
+                : `确认采用 ${editStage.toUpperCase()} 模式，全量生成（${analysis.totalChunks} 块）`
           }}
         </button>
       </div>
@@ -859,10 +927,23 @@ onUnmounted(() => {
   color: var(--ink-secondary);
 }
 
+.alert-warn {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  font-size: 13px;
+}
+
 .edit-grid {
   display: grid;
-  grid-template-columns: 1fr 1.6fr;
+  grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+.edit-grid-3 {
+  grid-template-columns: 1fr 1fr 1.4fr;
 }
 
 .repreview-row {
@@ -1009,7 +1090,8 @@ onUnmounted(() => {
   .grid-3,
   .grid-url,
   .mode-switch,
-  .edit-grid {
+  .edit-grid,
+  .edit-grid-3 {
     grid-template-columns: 1fr;
   }
 }

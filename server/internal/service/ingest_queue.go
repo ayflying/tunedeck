@@ -105,13 +105,15 @@ func (s *IngestService) StartConvert(ctx context.Context, userID int64, sessionI
 		useAI = *in.UseAI
 	}
 
+	selectedChunks := applyChunkLimit(sess.Chunks, in.MaxChunks)
+
 	directNorm, directFmt, directCnt, directPreview, isDirectSFT := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
 	// 若是 SFT 且用户选择了「免 AI 零成本直出」（或未配置 AI 但有 Git Commit 历史），直接由提交记录组装标准 messages。
 	if stage == "sft" && !isDirectSFT && sess.CommitCount > 0 && (!useAI || s.ai == nil || !s.ai.IsConfigured(ctx)) {
 		var buf bytes.Buffer
 		preview := make([]json.RawMessage, 0, 3)
 		cnt := 0
-		for _, ch := range sess.Chunks {
+		for _, ch := range selectedChunks {
 			if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
 				buf.Write(raw)
 				buf.WriteByte('\n')
@@ -150,13 +152,18 @@ func (s *IngestService) StartConvert(ctx context.Context, userID int64, sessionI
 	if err != nil {
 		return nil, err
 	}
-	if err = saveIngestChunks(absWorkDir, sess.Chunks); err != nil {
+	if err = saveIngestChunks(absWorkDir, selectedChunks); err != nil {
 		return nil, err
 	}
 	if isDirectSFT {
 		if err = saveIngestDirectCache(absWorkDir, directNorm, directFmt, directCnt, directPreview); err != nil {
 			return nil, err
 		}
+	}
+
+	chunkSummary := fmt.Sprintf("共 %d 个切片（全量）", len(selectedChunks))
+	if len(selectedChunks) < len(sess.Chunks) {
+		chunkSummary = fmt.Sprintf("已按上限选取前 %d/%d 个切片", len(selectedChunks), len(sess.Chunks))
 	}
 
 	rec := &store.IngestTaskRecord{
@@ -171,9 +178,9 @@ func (s *IngestService) StartConvert(ctx context.Context, userID int64, sessionI
 		SystemPrompt: sysPrompt,
 		WorkRelDir:   workRelDir,
 		Status:       "queued",
-		TotalChunks:  len(sess.Chunks),
+		TotalChunks:  len(selectedChunks),
 		Logs: []string{
-			formatIngestLog(fmt.Sprintf("已加入转换队列：目标模式=%s，共 %d 个切片（支持断点续跑与防重启）", strings.ToUpper(stage), len(sess.Chunks))),
+			formatIngestLog(fmt.Sprintf("已加入转换队列：目标模式=%s，%s（支持断点续跑与防重启）", strings.ToUpper(stage), chunkSummary)),
 		},
 		CreatedAt: time.Now().UTC(),
 	}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -234,5 +235,59 @@ func TestBuildGitBasicAuthHeader(t *testing.T) {
 	// 5. 只填账号未填密码或令牌应拦截
 	if _, _, err = buildGitBasicAuthHeader("alice", "", ""); err == nil {
 		t.Fatalf("只填账号未填密码应当返回参数错误")
+	}
+}
+
+func TestIngestUnlimitedChunksAndOptionalMaxChunks(t *testing.T) {
+	// 构造 420 个源码文件，验证不再被旧的 300 切片或 400 文件硬上限截断。
+	files := make([]UploadedSourceFile, 0, 420)
+	for i := 0; i < 420; i++ {
+		files = append(files, UploadedSourceFile{
+			Filename: fmt.Sprintf("pkg/mod_%03d.go", i),
+			Content:  []byte(fmt.Sprintf("package pkg\nfunc Fn%d() int { return %d }\n", i, i)),
+		})
+	}
+
+	repo := newMemIngestRepo()
+	svc := NewIngestService(&config.AppConfig{DataDir: t.TempDir()}, nil, nil, repo)
+
+	analysis, err := svc.Analyze(context.Background(), 9, AnalyzeIngestInput{
+		Name:       "大仓库测试",
+		SourceType: "files",
+		Files:      files,
+	})
+	if err != nil {
+		t.Fatalf("大仓库 Analyze 失败: %v", err)
+	}
+	if analysis.TotalFiles != 420 || analysis.TotalChunks != 420 || analysis.TruncatedFiles != 0 {
+		t.Fatalf("大仓库不应被 300/400 截断: files=%d chunks=%d truncated=%d", analysis.TotalFiles, analysis.TotalChunks, analysis.TruncatedFiles)
+	}
+	if analysis.EstimatedAICalls != 0 {
+		t.Fatalf("PT 模式预计调 AI 次数应为 0，实际: %d", analysis.EstimatedAICalls)
+	}
+
+	// 1. 不填 MaxChunks（0）：全量入队 420 块
+	fullTask, err := svc.StartConvert(context.Background(), 9, analysis.SessionID, StartConvertInput{
+		Name:  "大仓库全量PT",
+		Stage: "pt",
+	})
+	if err != nil {
+		t.Fatalf("全量 StartConvert 失败: %v", err)
+	}
+	if fullTask.TotalChunks != 420 {
+		t.Fatalf("全量入队应保留 420 个切片，实际: %d", fullTask.TotalChunks)
+	}
+
+	// 2. 显式传入 MaxChunks=50：精确只截取前 50 块
+	limitedTask, err := svc.StartConvert(context.Background(), 9, analysis.SessionID, StartConvertInput{
+		Name:      "大仓库限量50块",
+		Stage:     "pt",
+		MaxChunks: 50,
+	})
+	if err != nil {
+		t.Fatalf("限量 StartConvert 失败: %v", err)
+	}
+	if limitedTask.TotalChunks != 50 {
+		t.Fatalf("限量入队应精确截取 50 个切片，实际: %d", limitedTask.TotalChunks)
 	}
 }

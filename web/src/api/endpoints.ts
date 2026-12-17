@@ -138,7 +138,14 @@ export const ingestApi = {
     ),
   startConvert: (
     sessionId: string,
-    payload: { name: string; stage: 'sft' | 'pt'; instruction: string; systemPrompt: string; useAi?: boolean },
+    payload: {
+      name: string
+      stage: 'sft' | 'pt'
+      instruction: string
+      systemPrompt: string
+      useAi?: boolean
+      maxChunks?: number
+    },
   ) =>
     request<{ task: IngestTask }>(`/datasets/ingest/${encodeURIComponent(sessionId)}/convert`, {
       method: 'POST',

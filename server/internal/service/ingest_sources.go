@@ -27,10 +27,10 @@ import (
 )
 
 const (
-	maxIngestFiles      = 400
-	maxIngestTotalBytes = 40 * 1024 * 1024 // 单次导入提取文本总上限 40MB
-	maxSingleDocBytes   = 512 * 1024       // 单文件最多读取 512KB
-	maxZipUploadBytes   = 120 * 1024 * 1024
+	maxIngestFiles      = 10000
+	maxIngestTotalBytes = 200 * 1024 * 1024 // 单次导入提取文本总上限 200MB
+	maxSingleDocBytes   = 1024 * 1024       // 单文件最多读取 1MB
+	maxZipUploadBytes   = 200 * 1024 * 1024
 	maxWebURLsPerBatch  = 30
 	maxWebPageBytes     = 5 * 1024 * 1024
 )
@@ -51,12 +51,14 @@ type SourceDoc struct {
 
 // CollectSummary 汇总采集阶段的扫描与过滤统计。
 type CollectSummary struct {
-	Docs         []SourceDoc `json:"-"`
-	TotalFiles   int         `json:"totalFiles"`
-	SkippedFiles int         `json:"skippedFiles"`
-	TotalChars   int         `json:"totalChars"`
-	SamplePaths  []string    `json:"samplePaths"`
-	DominantKind string      `json:"dominantKind"`
+	Docs             []SourceDoc `json:"-"`
+	TotalFiles       int         `json:"totalFiles"`
+	SkippedFiles     int         `json:"skippedFiles"`
+	TruncatedFiles   int         `json:"truncatedFiles"`
+	TruncationNotice string      `json:"truncationNotice,omitempty"`
+	TotalChars       int         `json:"totalChars"`
+	SamplePaths      []string    `json:"samplePaths"`
+	DominantKind     string      `json:"dominantKind"`
 }
 
 var (
@@ -105,16 +107,17 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 		docs       []SourceDoc
 		totalBytes int
 		skipped    int
+		truncated  int
 	)
 
 	addDoc := func(relPath string, raw []byte) {
-		if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
-			skipped++
-			return
-		}
 		cleanPath := normalizeSourceRelPath(relPath)
 		if cleanPath == "" || shouldIgnorePath(cleanPath) {
 			skipped++
+			return
+		}
+		if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
+			truncated++
 			return
 		}
 		doc, ok := buildSourceDoc(cleanPath, raw)
@@ -130,7 +133,7 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 		ext := strings.ToLower(filepath.Ext(f.Filename))
 		if ext == ".zip" {
 			if len(f.Content) > maxZipUploadBytes {
-				return nil, gerror.NewCode(gcode.CodeInvalidParameter, "单个 ZIP 压缩包不能超过 120MB")
+				return nil, gerror.NewCode(gcode.CodeInvalidParameter, "单个 ZIP 压缩包不能超过 200MB")
 			}
 			zr, err := zip.NewReader(bytes.NewReader(f.Content), int64(len(f.Content)))
 			if err != nil {
@@ -140,13 +143,13 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 				if zf.FileInfo().IsDir() {
 					continue
 				}
-				if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
-					skipped++
-					continue
-				}
 				cleanPath := normalizeSourceRelPath(zf.Name)
 				if cleanPath == "" || shouldIgnorePath(cleanPath) {
 					skipped++
+					continue
+				}
+				if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
+					truncated++
 					continue
 				}
 				rc, openErr := zf.Open()
@@ -167,7 +170,7 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 		addDoc(f.Filename, f.Content)
 	}
 
-	return finalizeCollectSummary(docs, skipped)
+	return finalizeCollectSummary(docs, skipped, truncated)
 }
 
 // buildGitBasicAuthHeader 构造 Git HTTPS Basic Auth 头并返回需要脱敏的敏感片段列表。
@@ -289,7 +292,7 @@ func collectFromGitRepo(
 				"未提取到有效代码提交历史（可能均为初始化大提交、合并提交或锁文件变动），请切换为「当前源码快照」模式采集",
 			)
 		}
-		return finalizeCollectSummary(commitDocs, skipped)
+		return finalizeCollectSummary(commitDocs, skipped, 0)
 	default: // GitModeBoth：同时采集有效提交历史与当前源码快照
 		commitDocs, commitSkipped, extErr := extractGitCommitDocs(cloneCtx, tmpDir, maxCommits)
 		if extErr != nil {
@@ -298,20 +301,24 @@ func collectFromGitRepo(
 		snapSummary, snapErr := collectFromDirectory(tmpDir)
 		var combined []SourceDoc
 		totalSkipped := commitSkipped
+		totalTruncated := 0
 		combined = append(combined, commitDocs...)
 		if snapErr == nil && snapSummary != nil {
 			totalSkipped += snapSummary.SkippedFiles
+			totalTruncated += snapSummary.TruncatedFiles
 			remain := maxIngestFiles - len(combined)
 			if remain > 0 {
 				if len(snapSummary.Docs) > remain {
 					combined = append(combined, snapSummary.Docs[:remain]...)
-					totalSkipped += len(snapSummary.Docs) - remain
+					totalTruncated += len(snapSummary.Docs) - remain
 				} else {
 					combined = append(combined, snapSummary.Docs...)
 				}
+			} else {
+				totalTruncated += len(snapSummary.Docs)
 			}
 		}
-		return finalizeCollectSummary(combined, totalSkipped)
+		return finalizeCollectSummary(combined, totalSkipped, totalTruncated)
 	}
 }
 
@@ -321,6 +328,7 @@ func collectFromDirectory(rootDir string) (*CollectSummary, error) {
 		docs       []SourceDoc
 		totalBytes int
 		skipped    int
+		truncated  int
 	)
 
 	err := filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, walkErr error) error {
@@ -345,7 +353,7 @@ func collectFromDirectory(rootDir string) (*CollectSummary, error) {
 			return nil
 		}
 		if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
-			skipped++
+			truncated++
 			return nil
 		}
 		f, openErr := os.Open(p)
@@ -372,7 +380,7 @@ func collectFromDirectory(rootDir string) (*CollectSummary, error) {
 		return nil, gerror.Wrap(err, "扫描目录内容失败")
 	}
 
-	return finalizeCollectSummary(docs, skipped)
+	return finalizeCollectSummary(docs, skipped, truncated)
 }
 
 // collectFromWebURLs 抓取一个或多个网页并提取干净的正文内容。
@@ -403,6 +411,7 @@ func collectFromWebURLs(ctx context.Context, rawURLs []string, client *http.Clie
 	var (
 		docs       []SourceDoc
 		skipped    int
+		truncated  int
 		totalBytes int
 		lastErr    error
 	)
@@ -448,7 +457,7 @@ func collectFromWebURLs(ctx context.Context, rawURLs []string, client *http.Clie
 			text = truncateText(text, maxSingleDocBytes/2)
 		}
 		if totalBytes+len(text) > maxIngestTotalBytes {
-			skipped++
+			truncated++
 			continue
 		}
 		docs = append(docs, SourceDoc{
@@ -463,7 +472,7 @@ func collectFromWebURLs(ctx context.Context, rawURLs []string, client *http.Clie
 	if len(docs) == 0 && lastErr != nil {
 		return nil, gerror.NewCodef(gcode.CodeOperationFailed, "网页抓取失败: %v", lastErr)
 	}
-	return finalizeCollectSummary(docs, skipped)
+	return finalizeCollectSummary(docs, skipped, truncated)
 }
 
 func validateRemoteHTTPURL(raw, label string) (string, error) {
@@ -611,7 +620,7 @@ func classifyFileKind(relPath string) string {
 	}
 }
 
-func finalizeCollectSummary(docs []SourceDoc, skipped int) (*CollectSummary, error) {
+func finalizeCollectSummary(docs []SourceDoc, skipped, truncated int) (*CollectSummary, error) {
 	if len(docs) == 0 {
 		return nil, gerror.NewCode(
 			gcode.CodeInvalidParameter,
@@ -642,12 +651,24 @@ func finalizeCollectSummary(docs []SourceDoc, skipped int) (*CollectSummary, err
 		}
 	}
 
+	truncationNotice := ""
+	if truncated > 0 {
+		truncationNotice = fmt.Sprintf(
+			"已触及单次采集安全上限（最多 %d 个文件或 %dMB 文本），已跳过超出上限的 %d 个文件；如需分批训练可按子目录分批导入。",
+			maxIngestFiles,
+			maxIngestTotalBytes/(1024*1024),
+			truncated,
+		)
+	}
+
 	return &CollectSummary{
-		Docs:         docs,
-		TotalFiles:   len(docs),
-		SkippedFiles: skipped,
-		TotalChars:   totalChars,
-		SamplePaths:  samplePaths,
-		DominantKind: dominant,
+		Docs:             docs,
+		TotalFiles:       len(docs),
+		SkippedFiles:     skipped,
+		TruncatedFiles:   truncated,
+		TruncationNotice: truncationNotice,
+		TotalChars:       totalChars,
+		SamplePaths:      samplePaths,
+		DominantKind:     dominant,
 	}, nil
 }
