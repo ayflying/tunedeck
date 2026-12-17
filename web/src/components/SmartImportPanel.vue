@@ -144,7 +144,7 @@ function onFilesChange(event: Event) {
   const input = event.target as HTMLInputElement
   selectedFiles.value = input.files ? Array.from(input.files) : []
   if (selectedFiles.value.length > 0 && !form.name) {
-    form.name = selectedFiles.value[0].name.replace(/\.(zip|jsonl|json|md|txt|csv)$/i, '')
+    form.name = selectedFiles.value[0].name.replace(/\.(zip|docx|xlsx|xlsm|pptx|jsonl|json|md|txt|csv)$/i, '')
   }
 }
 
@@ -468,7 +468,7 @@ onUnmounted(() => {
       <div>
         <h2>AI 智能资料导入与格式化</h2>
         <p class="desc">
-          直接上传源码/文档/ZIP，或粘贴 Git 仓库、网页链接，再说一句你的训练目标：AI 自动识别分类为
+          直接上传源码、办公文档（Word <code>.docx</code> / Excel <code>.xlsx</code> / PPT <code>.pptx</code>）或 ZIP，或粘贴 Git 仓库、网页链接，再说一句你的训练目标：AI 自动识别分类为
           <code>SFT（指令对话）</code> 或 <code>PT（增量预训练）</code> 并先试转 3 条供你核对或纠正。
         </p>
       </div>
@@ -504,14 +504,14 @@ onUnmounted(() => {
       <div v-if="sourceType === 'files'" class="grid-2">
         <div>
           <label class="field-label" for="ing-files">
-            选择源码、文档或 .zip 压缩包（多选，大文件自动 5MB 分片上传，单文件最高 2GB）
+            选择源码、办公文档（.docx/.xlsx/.pptx）或 .zip 压缩包（多选，大文件自动 5MB 分片上传，单文件最高 2GB）
           </label>
           <input
             id="ing-files"
             class="input file-input"
             type="file"
             multiple
-            accept=".zip,.go,.py,.ts,.tsx,.js,.jsx,.vue,.java,.rs,.c,.cpp,.h,.cs,.php,.rb,.sql,.sh,.md,.txt,.csv,.json,.jsonl,.yaml,.yml,.html"
+            accept=".docx,.xlsx,.xlsm,.pptx,.zip,.go,.py,.ts,.tsx,.js,.jsx,.vue,.java,.rs,.c,.cpp,.h,.cs,.php,.rb,.sql,.sh,.md,.txt,.csv,.json,.jsonl,.yaml,.yml,.html"
             @change="onFilesChange"
           />
           <div v-if="selectedFiles.length > 0" class="hint mono">

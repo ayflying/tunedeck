@@ -113,15 +113,25 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 	}
 
 	var (
-		docs       []SourceDoc
-		totalBytes int
-		skipped    int
-		truncated  int
+		docs                []SourceDoc
+		totalBytes          int
+		skipped             int
+		truncated           int
+		legacyOfficeSkipped int
 	)
 
 	addDoc := func(relPath string, raw []byte) {
 		cleanPath := normalizeSourceRelPath(relPath)
-		if cleanPath == "" || shouldIgnorePath(cleanPath) {
+		if cleanPath == "" {
+			skipped++
+			return
+		}
+		if isLegacyOfficeFile(cleanPath) {
+			legacyOfficeSkipped++
+			skipped++
+			return
+		}
+		if shouldIgnorePath(cleanPath) {
 			skipped++
 			return
 		}
@@ -144,7 +154,16 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 				continue
 			}
 			cleanPath := normalizeSourceRelPath(zf.Name)
-			if cleanPath == "" || shouldIgnorePath(cleanPath) {
+			if cleanPath == "" {
+				skipped++
+				continue
+			}
+			if isLegacyOfficeFile(cleanPath) {
+				legacyOfficeSkipped++
+				skipped++
+				continue
+			}
+			if shouldIgnorePath(cleanPath) {
 				skipped++
 				continue
 			}
@@ -225,6 +244,12 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 		addDoc(f.Filename, f.Content)
 	}
 
+	if len(docs) == 0 && legacyOfficeSkipped > 0 {
+		return nil, gerror.NewCode(
+			gcode.CodeInvalidParameter,
+			"暂不支持旧版二进制办公格式（.doc/.xls/.ppt），请在 Word / Excel / PowerPoint / WPS 中另存为 .docx / .xlsx / .pptx 后重新上传",
+		)
+	}
 	return finalizeCollectSummary(docs, skipped, truncated)
 }
 
@@ -436,7 +461,8 @@ func collectFromDirectory(rootDir string) (*CollectSummary, error) {
 			skipped++
 			return nil
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(f, maxSingleDocBytes+1))
+		docLimit := maxDocBytesForPath(relSlash)
+		raw, readErr := io.ReadAll(io.LimitReader(f, int64(docLimit)+1))
 		_ = f.Close()
 		if readErr != nil {
 			skipped++
@@ -642,7 +668,7 @@ func shouldIgnorePath(relPath string) bool {
 		return false
 	}
 	ext := strings.ToLower(path.Ext(base))
-	return !codeExtensions[ext] && !textExtensions[ext]
+	return !codeExtensions[ext] && !textExtensions[ext] && !officeExtensions[ext]
 }
 
 func isOversizedRepoDataFile(relPath string, size int64) bool {
@@ -655,6 +681,9 @@ func isOversizedRepoDataFile(relPath string, size int64) bool {
 
 func maxDocBytesForPath(relPath string) int {
 	ext := strings.ToLower(path.Ext(relPath))
+	if officeExtensions[ext] {
+		return maxSingleOfficeBytes
+	}
 	if textExtensions[ext] {
 		return maxSingleTextBytes
 	}
@@ -665,6 +694,30 @@ func buildSourceDoc(relPath string, raw []byte) (SourceDoc, bool) {
 	if len(raw) == 0 {
 		return SourceDoc{}, false
 	}
+	// OOXML 办公文档（.docx / .xlsx / .xlsm / .pptx）本质为二进制 ZIP 包，必须在二进制过滤前解析提取正文与表格。
+	if isOfficeFile(relPath) {
+		if len(raw) > maxSingleOfficeBytes {
+			return SourceDoc{}, false
+		}
+		text, err := extractOfficeDocument(relPath, raw)
+		if err != nil {
+			return SourceDoc{}, false
+		}
+		if len(text) > maxSingleTextBytes {
+			text = truncateText(text, maxSingleTextBytes/2)
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return SourceDoc{}, false
+		}
+		return SourceDoc{
+			Path:    relPath,
+			Kind:    classifyFileKind(relPath),
+			Content: text,
+			Chars:   utf8.RuneCountInString(text),
+		}, true
+	}
+
 	limit := maxDocBytesForPath(relPath)
 	if len(raw) > limit {
 		raw = raw[:limit]
@@ -699,7 +752,7 @@ func isBinaryPayload(raw []byte) bool {
 func classifyFileKind(relPath string) string {
 	ext := strings.ToLower(path.Ext(relPath))
 	switch ext {
-	case ".md", ".markdown", ".rst":
+	case ".md", ".markdown", ".rst", ".docx", ".xlsx", ".xlsm", ".pptx":
 		return "markdown"
 	case ".json", ".jsonl":
 		return "json"
