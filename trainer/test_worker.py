@@ -88,7 +88,8 @@ class TestTrainerJobRunner(unittest.TestCase):
             adapter_path=Path("/output/u1/j1"),
         )
         self.assertIn('stage: "pt"', yaml_text)
-        self.assertNotIn('template:', yaml_text)
+        # PT 必须显式指定 empty 模板，避免 LLaMA-Factory 自动 parse_template 触发 Qwen3.5 Jinja 报错
+        self.assertIn('template: "empty"', yaml_text)
         self.assertIn('adapter_name_or_path:', yaml_text)
 
     def test_find_latest_checkpoint_and_resume_yaml(self) -> None:

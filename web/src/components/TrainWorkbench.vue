@@ -2,6 +2,7 @@
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { jobApi } from '@/api/endpoints'
 import { formatTime } from '@/api/http'
+import DatasetMultiSelect from '@/components/DatasetMultiSelect.vue'
 import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
 import type { BaseModel, Dataset, TrainHyperparams, TrainJob } from '@/types/api'
 
@@ -43,6 +44,7 @@ const showAdvanced = ref(false)
 const submitting = ref(false)
 const stopping = ref(false)
 const errorMsg = ref('')
+const userClearedDatasets = ref(false)
 
 // 右侧实时日志监视器状态
 const watchedJobId = ref('')
@@ -59,49 +61,39 @@ const resumableJobs = computed(() =>
   props.jobs.filter((j) => j.status === 'succeeded' && j.modelName === form.modelName),
 )
 
+function datasetStage(ds: Dataset): 'pt' | 'sft' {
+  return ds.format === 'text' ? 'pt' : 'sft'
+}
+
+// 仅展示与当前训练模式匹配的数据集（PT 只显示纯文本，SFT 只显示对话/指令集）
+const stageDatasets = computed(() =>
+  props.datasets.filter((d) => datasetStage(d) === form.stage),
+)
+
 const selectedDatasets = computed(() =>
-  props.datasets.filter((d) => form.datasetIds.includes(d.id)),
+  stageDatasets.value.filter((d) => form.datasetIds.includes(d.id)),
 )
 
 const selectedDatasetSamples = computed(() =>
   selectedDatasets.value.reduce((acc, d) => acc + d.sampleCount, 0),
 )
 
-function datasetStage(ds: Dataset): 'pt' | 'sft' {
-  return ds.format === 'text' ? 'pt' : 'sft'
-}
-
-function isDatasetDisabled(ds: Dataset): boolean {
-  if (form.datasetIds.length === 0) return false
-  return datasetStage(ds) !== form.stage
-}
-
-function toggleDataset(ds: Dataset) {
-  const idx = form.datasetIds.indexOf(ds.id)
-  if (idx >= 0) {
-    form.datasetIds.splice(idx, 1)
-    return
-  }
-  const st = datasetStage(ds)
-  if (form.datasetIds.length === 0) {
-    form.stage = st
-  } else if (st !== form.stage) {
-    return
-  }
-  form.datasetIds.push(ds.id)
-}
-
-function selectAllStageDatasets() {
-  const sameStage = props.datasets.filter((d) => datasetStage(d) === form.stage)
-  form.datasetIds = sameStage.map((d) => d.id)
+function onDatasetSelectionUpdate(ids: string[]) {
+  form.datasetIds = ids
+  userClearedDatasets.value = ids.length === 0
 }
 
 function onStageChange() {
-  // 切换训练阶段时仅保留与新阶段匹配的数据集，避免 PT/SFT 混选
-  const matched = props.datasets.filter(
-    (d) => form.datasetIds.includes(d.id) && datasetStage(d) === form.stage,
-  )
-  form.datasetIds = matched.map((d) => d.id)
+  userClearedDatasets.value = false
+  // 切换训练模式后只保留匹配的新模式数据集；若原本未选但新模式有数据，自动预选首份方便直接开训
+  const matched = stageDatasets.value.filter((d) => form.datasetIds.includes(d.id))
+  if (matched.length > 0) {
+    form.datasetIds = matched.map((d) => d.id)
+  } else if (stageDatasets.value.length > 0) {
+    form.datasetIds = [stageDatasets.value[0].id]
+  } else {
+    form.datasetIds = []
+  }
 }
 
 watch(
@@ -131,11 +123,18 @@ watch(
 watch(
   () => props.datasets,
   (list) => {
-    const valid = new Set(list.map((d) => d.id))
-    form.datasetIds = form.datasetIds.filter((id) => valid.has(id))
-    if (form.datasetIds.length === 0 && list.length > 0) {
-      form.datasetIds = [list[0].id]
-      form.stage = datasetStage(list[0])
+    const validSameStage = new Set(
+      list.filter((d) => datasetStage(d) === form.stage).map((d) => d.id),
+    )
+    form.datasetIds = form.datasetIds.filter((id) => validSameStage.has(id))
+    if (form.datasetIds.length === 0 && list.length > 0 && !userClearedDatasets.value) {
+      const sameStageFirst = list.find((d) => datasetStage(d) === form.stage)
+      if (sameStageFirst) {
+        form.datasetIds = [sameStageFirst.id]
+      } else {
+        form.stage = datasetStage(list[0])
+        form.datasetIds = [list[0].id]
+      }
     }
   },
   { immediate: true },
@@ -365,60 +364,22 @@ onUnmounted(stopPolling)
         </div>
 
         <div>
-          <div class="label-row">
-            <label class="field-label">
-              训练数据集（支持多选同阶段联合训练 · 已选 {{ form.datasetIds.length }} 份，共
-              {{ selectedDatasetSamples }} 条样本）
+          <div class="label-row ds-label-row">
+            <label class="field-label ds-label-text">
+              训练数据集（{{ form.stage.toUpperCase() }} · 已选 {{ form.datasetIds.length }} 份，共
+              {{ selectedDatasetSamples }} 条）
             </label>
-            <div class="ds-quick-actions">
-              <button
-                v-if="datasets.length > 0"
-                type="button"
-                class="link-btn"
-                @click="selectAllStageDatasets"
-              >
-                全选 {{ form.stage.toUpperCase() }}
-              </button>
-              <button
-                v-if="form.datasetIds.length > 0"
-                type="button"
-                class="link-btn"
-                @click="form.datasetIds = []"
-              >
-                清空
-              </button>
-              <button type="button" class="link-btn" @click="$emit('goDatasets')">
-                AI 智能导入 / 合并
-              </button>
-            </div>
+            <button type="button" class="link-btn nowrap" @click="$emit('goDatasets')">
+              AI 智能导入 / 合并
+            </button>
           </div>
 
-          <div v-if="datasets.length === 0" class="ds-empty-hint">
-            暂无数据集，请先在「我的数据集」上传、AI 导入或导入内置示例。
-          </div>
-          <div v-else class="ds-multi-list">
-            <label
-              v-for="ds in datasets"
-              :key="ds.id"
-              class="ds-multi-item"
-              :class="{
-                selected: form.datasetIds.includes(ds.id),
-                disabled: isDatasetDisabled(ds),
-              }"
-            >
-              <input
-                type="checkbox"
-                :checked="form.datasetIds.includes(ds.id)"
-                :disabled="isDatasetDisabled(ds)"
-                @change="toggleDataset(ds)"
-              />
-              <span class="ds-multi-name">{{ ds.name }}</span>
-              <span class="badge badge-neutral mono">
-                {{ ds.format === 'text' ? 'PT' : 'SFT/' + ds.format }}
-              </span>
-              <span class="ds-multi-cnt mono">{{ ds.sampleCount }} 条</span>
-            </label>
-          </div>
+          <DatasetMultiSelect
+            :datasets="stageDatasets"
+            :model-value="form.datasetIds"
+            :stage="form.stage"
+            @update:model-value="onDatasetSelectionUpdate"
+          />
         </div>
 
         <div v-if="resumableJobs.length > 0">
@@ -515,7 +476,12 @@ onUnmounted(stopPolling)
         <button
           type="submit"
           class="btn btn-primary launch-btn"
-          :disabled="submitting || readyModels.length === 0 || datasets.length === 0"
+          :disabled="
+            submitting ||
+            readyModels.length === 0 ||
+            stageDatasets.length === 0 ||
+            form.datasetIds.length === 0
+          "
         >
           {{ submitting ? '正在加入训练队列…' : '开始微调 / 加入排队' }}
         </button>
@@ -775,65 +741,17 @@ onUnmounted(stopPolling)
   word-break: break-word;
 }
 
-.ds-quick-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.ds-empty-hint {
-  padding: 10px 12px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  color: var(--ink-secondary);
-}
-
-.ds-multi-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 196px;
-  overflow-y: auto;
-  padding: 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-}
-
-.ds-multi-item {
-  display: flex;
-  align-items: center;
+.ds-label-row {
   gap: 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: var(--bg-surface);
-  font-size: 13px;
-  cursor: pointer;
+  margin-bottom: 6px;
 }
 
-.ds-multi-item.selected {
-  border-color: var(--accent-border);
-  background: var(--accent-soft, rgba(37, 99, 235, 0.06));
+.ds-label-text {
+  margin-bottom: 0;
 }
 
-.ds-multi-item.disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.ds-multi-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.nowrap {
   white-space: nowrap;
-}
-
-.ds-multi-cnt {
-  font-size: 12px;
-  color: var(--ink-muted);
   flex-shrink: 0;
 }
 

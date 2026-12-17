@@ -215,8 +215,12 @@ def render_train_yaml(
         f"bf16: {'true' if bf16 else 'false'}",
         f"fp16: {'false' if bf16 else 'true'}",
     ]
-    # PT 增量预训练直接按纯文本预测下一词，不需要对话模板；SFT 才附带对话模板。
-    if stage != "pt":
+    # PT 增量预训练不套用对话模板；但 LLaMA-Factory 在 template 缺省时会调用 parse_template(tokenizer)
+    # 尝试渲染 tokenizer.chat_template，Qwen3.5 等严格 Jinja 模板会因缺少 user 消息而报 TemplateError，
+    # 因此显式指定内置的 empty 模板（既不注入对话格式，也不改写原始 chat_template / eos_token）。
+    if stage == "pt":
+        lines.append('template: "empty"')
+    else:
         lines.append(f"template: {json.dumps(payload.get('template') or 'qwen3')}")
     # 两阶段接续微调（例如先 PT 灌入代码知识，再基于该 LoRA 继续 SFT）
     if adapter_path is not None:
