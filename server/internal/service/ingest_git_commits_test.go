@@ -83,3 +83,56 @@ func TestExtractGitCommitDocsAndDirectSFT(t *testing.T) {
 		t.Fatalf("直出 SFT 样本内容不符合预期: %+v", parsed.Messages)
 	}
 }
+
+func TestExtractGitCommitDocsRangeAndOverflowClamp(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("本机未安装 git，跳过 Git 提交范围提取测试")
+	}
+
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v 失败: %v\n%s", args, err, string(out))
+		}
+	}
+
+	runGit("init")
+	runGit("config", "user.email", "dev@example.com")
+	runGit("config", "user.name", "Dev")
+
+	// 依次写入 4 次有效代码提交（倒序序号：c4=#1, c3=#2, c2=#3, c1=#4）
+	for i := 1; i <= 4; i++ {
+		code := "package demo\nfunc Step" + string(rune('0'+i)) + "() int { return " + string(rune('0'+i)) + " }\n"
+		if err := os.WriteFile(filepath.Join(repoDir, "step.go"), []byte(code), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "step.go")
+		runGit("commit", "-m", "feat: commit-"+string(rune('0'+i)))
+	}
+
+	// 1) 精确区间 #2~#3 应跳过最新 commit-4 和最早 commit-1，只取 commit-3 和 commit-2
+	midDocs, _, err := extractGitCommitDocsRange(context.Background(), repoDir, 2, 3)
+	if err != nil {
+		t.Fatalf("extractGitCommitDocsRange(2, 3) 失败: %v", err)
+	}
+	if len(midDocs) != 2 || !strings.Contains(midDocs[0].Path, "commit-3") || !strings.Contains(midDocs[1].Path, "commit-2") {
+		t.Fatalf("期望提取 #2~#3（commit-3, commit-2），实际: %+v", midDocs)
+	}
+
+	// 2) 结束序号远超仓库总数（#2~#99999）应自动按仓库最高为准（commit-3, commit-2, commit-1），不报错
+	clampedDocs, _, err := extractGitCommitDocsRange(context.Background(), repoDir, 2, 99999)
+	if err != nil {
+		t.Fatalf("结束序号超出仓库总数时不应报错，实际: %v", err)
+	}
+	if len(clampedDocs) != 3 || !strings.Contains(clampedDocs[2].Path, "commit-1") {
+		t.Fatalf("超界自动按仓库最高截取应返回 3 条（到 commit-1 为止），实际: %d", len(clampedDocs))
+	}
+
+	// 3) 起始大于结束应返回参数错误
+	if _, _, err := normalizeGitCommitRange(1500, 600, 0); err == nil {
+		t.Fatalf("起始大于结束时应返回校验错误")
+	}
+}

@@ -30,7 +30,8 @@ const form = reactive({
   gitPassword: '',
   gitToken: '',
   gitMode: 'both' as GitCollectMode,
-  gitMaxCommits: 200,
+  gitCommitStart: 1,
+  gitCommitEnd: 200,
   webUrls: '',
 })
 const selectedFiles = ref<File[]>([])
@@ -168,12 +169,24 @@ async function handleAnalyze() {
     return
   }
   if (sourceType.value === 'git' && form.gitMode !== 'snapshot') {
-    const rawCommits = Number(form.gitMaxCommits)
-    if (!Number.isFinite(rawCommits) || rawCommits < 10 || rawCommits > 5000) {
-      errorMsg.value = '最多挖掘最近提交条数需为 10~5000 之间的整数（例如 600、1000、1500）'
+    const startVal = Number(form.gitCommitStart)
+    const endVal = Number(form.gitCommitEnd)
+    if (!Number.isFinite(startVal) || startVal < 1) {
+      errorMsg.value = '提交范围的起始序号必须为不小于 1 的整数'
       return
     }
-    form.gitMaxCommits = Math.floor(rawCommits)
+    if (!Number.isFinite(endVal) || endVal < 1) {
+      errorMsg.value = '提交范围的结束序号必须为不小于 1 的整数'
+      return
+    }
+    const cleanStart = Math.floor(startVal)
+    const cleanEnd = Math.floor(endVal)
+    if (cleanStart > cleanEnd) {
+      errorMsg.value = `提交范围无效：起始序号（${cleanStart}）不能大于结束序号（${cleanEnd}）`
+      return
+    }
+    form.gitCommitStart = cleanStart
+    form.gitCommitEnd = cleanEnd
   }
   if (sourceType.value === 'urls' && !form.webUrls.trim()) {
     errorMsg.value = '请至少填写一个网页链接'
@@ -216,7 +229,14 @@ async function handleAnalyze() {
         gitPassword: gitAuthMode.value === 'password' ? form.gitPassword.trim() : '',
         gitToken: gitAuthMode.value === 'token' ? form.gitToken.trim() : '',
         gitMode: sourceType.value === 'git' ? form.gitMode : undefined,
-        gitMaxCommits: sourceType.value === 'git' ? form.gitMaxCommits : undefined,
+        gitCommitStart:
+          sourceType.value === 'git' && form.gitMode !== 'snapshot'
+            ? form.gitCommitStart
+            : undefined,
+        gitCommitEnd:
+          sourceType.value === 'git' && form.gitMode !== 'snapshot'
+            ? form.gitCommitEnd
+            : undefined,
         webUrls: form.webUrls.trim(),
         files: directFiles,
         uploadIds,
@@ -588,28 +608,32 @@ onUnmounted(() => {
             </select>
           </div>
           <div v-if="form.gitMode !== 'snapshot'">
-            <label class="field-label" for="ing-git-max">
-              最多挖掘最近提交条数（自动跳过合并与锁文件提交，可自由填写 10~5000）
+            <label class="field-label" for="ing-git-start">
+              挖掘提交范围（最新倒序，跳过合并与锁文件；超出仓库总数自动按最高为准）
             </label>
-            <input
-              id="ing-git-max"
-              v-model.number="form.gitMaxCommits"
-              type="number"
-              min="10"
-              max="5000"
-              step="50"
-              list="git-max-commit-presets"
-              class="input mono"
-              placeholder="例如 600、1000、1500（范围 10~5000）"
-            />
-            <datalist id="git-max-commit-presets">
-              <option value="200" />
-              <option value="500" />
-              <option value="800" />
-              <option value="1000" />
-              <option value="1500" />
-              <option value="3000" />
-            </datalist>
+            <div class="commit-range-row">
+              <input
+                id="ing-git-start"
+                v-model.number="form.gitCommitStart"
+                type="number"
+                min="1"
+                step="1"
+                class="input mono"
+                placeholder="起始（如 1 或 600）"
+                aria-label="提交范围起始序号"
+              />
+              <span class="range-sep">~</span>
+              <input
+                id="ing-git-end"
+                v-model.number="form.gitCommitEnd"
+                type="number"
+                min="1"
+                step="1"
+                class="input mono"
+                placeholder="结束（如 200 或 1500）"
+                aria-label="提交范围结束序号"
+              />
+            </div>
           </div>
           <div v-else>
             <label class="field-label" for="ing-git-name">数据集名称（选填）</label>
@@ -1035,6 +1059,20 @@ onUnmounted(() => {
   color: var(--accent);
   font-weight: 600;
   box-shadow: var(--shadow-sm);
+}
+
+.commit-range-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.range-sep {
+  color: var(--ink-muted);
+  font-weight: 600;
+  text-align: center;
+  user-select: none;
 }
 
 .ingest-form {

@@ -34,8 +34,10 @@ type AnalyzeIngestInput struct {
 	GitUsername   string
 	GitPassword   string
 	GitToken      string
-	GitMode       string // commits / snapshot / both
-	GitMaxCommits int
+	GitMode        string // commits / snapshot / both
+	GitCommitStart int    // 提交范围起始序号（1-based，默认 1）
+	GitCommitEnd   int    // 提交范围结束序号（1-based，含）
+	GitMaxCommits  int    // 兼容旧参数
 	WebURLs       string
 	Files         []UploadedSourceFile
 	UploadIDs     []string // 可选：通过分片上传接口落盘的大文件/ZIP 会话 ID 列表
@@ -211,7 +213,7 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 		gitMode := normalizeGitMode(in.GitMode)
 		summary, err = collectFromGitRepo(
 			ctx, in.GitURL, in.GitBranch, in.GitUsername, in.GitPassword, in.GitToken,
-			gitMode, in.GitMaxCommits,
+			gitMode, in.GitCommitStart, in.GitCommitEnd, in.GitMaxCommits,
 		)
 		if err == nil {
 			modeLabel := map[string]string{
@@ -219,6 +221,12 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 				GitModeSnapshot: "源码快照",
 				GitModeBoth:     "源码+提交历史",
 			}[gitMode]
+			if gitMode != GitModeSnapshot {
+				startIdx, endIdx, rangeErr := normalizeGitCommitRange(in.GitCommitStart, in.GitCommitEnd, in.GitMaxCommits)
+				if rangeErr == nil {
+					modeLabel = fmt.Sprintf("%s #%d~%d", modeLabel, startIdx, endIdx)
+				}
+			}
 			sourceLabel = fmt.Sprintf("%s（%s）", strings.TrimSpace(in.GitURL), modeLabel)
 			defaultName = guessRepoName(in.GitURL)
 			if gitMode == GitModeCommits {

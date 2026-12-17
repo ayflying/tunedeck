@@ -16,8 +16,10 @@ type AnalyzeIngestReq struct {
 	GitUsername   string `json:"gitUsername" dc:"可选，私有仓库登录账号（与密码或令牌配合使用，不落盘）"`
 	GitPassword   string `json:"gitPassword" dc:"可选，私有仓库登录密码（不落盘）"`
 	GitToken      string `json:"gitToken" dc:"可选，私有仓库访问令牌/密钥（不落盘）"`
-	GitMode       string `json:"gitMode" d:"both" dc:"Git 采集模式：both（源码快照+提交历史，推荐双产 PT+SFT）/ commits（仅提交历史）/ snapshot（仅当前源码）"`
-	GitMaxCommits int    `json:"gitMaxCommits" d:"200" dc:"挖掘最近多少条 Git 提交记录（10~5000，支持自定义填写）"`
+	GitMode        string `json:"gitMode" d:"both" dc:"Git 采集模式：both（源码快照+提交历史，推荐双产 PT+SFT）/ commits（仅提交历史）/ snapshot（仅当前源码）"`
+	GitCommitStart int    `json:"gitCommitStart" d:"1" dc:"挖掘最近提交范围的起始序号（从最新提交起按 1 开始计数，默认 1）"`
+	GitCommitEnd   int    `json:"gitCommitEnd" dc:"挖掘最近提交范围的结束序号（含该条；留空则沿用 gitMaxCommits 或默认 200）"`
+	GitMaxCommits  int    `json:"gitMaxCommits" d:"200" dc:"兼容旧参数：当未指定 gitCommitEnd 时作为结束序号（默认 200）"`
 	WebURLs       string `json:"webUrls" dc:"来源为 urls 时的网页链接（每行一个）"`
 	UploadIDs     string `json:"uploadIds" dc:"可选，已通过分片上传完成的大文件/ZIP 会话 ID 列表（逗号分隔或 JSON 数组）"`
 }

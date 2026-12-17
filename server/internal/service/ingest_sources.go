@@ -269,7 +269,7 @@ func buildGitBasicAuthHeader(username, password, token string) (string, []string
 func collectFromGitRepo(
 	ctx context.Context,
 	rawURL, branch, username, password, token, gitMode string,
-	gitMaxCommits int,
+	gitCommitStart, gitCommitEnd, gitMaxCommits int,
 ) (*CollectSummary, error) {
 	repoURL, err := validateRemoteHTTPURL(rawURL, "Git 仓库地址")
 	if err != nil {
@@ -281,7 +281,13 @@ func collectFromGitRepo(
 	}
 
 	mode := normalizeGitMode(gitMode)
-	maxCommits := normalizeGitMaxCommits(gitMaxCommits)
+	startCommit, endCommit := 1, defaultGitMaxCommits
+	if mode == GitModeCommits || mode == GitModeBoth {
+		startCommit, endCommit, err = normalizeGitCommitRange(gitCommitStart, gitCommitEnd, gitMaxCommits)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	authHeader, secrets, err := buildGitBasicAuthHeader(username, password, token)
 	if err != nil {
@@ -301,19 +307,21 @@ func collectFromGitRepo(
 	cloneCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	// 仅抓取快照时 --depth 1 提速；需要提交历史时按目标条数附加约 20% 深度余量（用于跳过 merge 与锁文件提交）。
-	cloneDepth := "1"
-	if mode == GitModeCommits || mode == GitModeBoth {
-		margin := maxCommits / 5
+	// 仅抓取快照时 --depth 1 提速；需要提交历史时按结束序号浅克隆并附加约 33% 过滤余量，
+	// 若结束序号很大（>=10000）则直接拉取该分支完整历史；超过仓库实际提交总数时 Git 自动以仓库最高为准。
+	args := []string{"clone", "--single-branch"}
+	if mode == GitModeSnapshot {
+		args = append(args, "--depth", "1")
+	} else if endCommit < 10000 {
+		margin := endCommit / 3
 		if margin < 50 {
 			margin = 50
 		}
-		if margin > 500 {
-			margin = 500
+		if margin > 2000 {
+			margin = 2000
 		}
-		cloneDepth = fmt.Sprintf("%d", maxCommits+margin)
+		args = append(args, "--depth", fmt.Sprintf("%d", endCommit+margin))
 	}
-	args := []string{"clone", "--depth", cloneDepth, "--single-branch"}
 	if cleanBranch != "" {
 		args = append(args, "--branch", cleanBranch)
 	}
@@ -344,19 +352,20 @@ func collectFromGitRepo(
 	case GitModeSnapshot:
 		return collectFromDirectory(tmpDir)
 	case GitModeCommits:
-		commitDocs, skipped, extErr := extractGitCommitDocs(cloneCtx, tmpDir, maxCommits)
+		commitDocs, skipped, extErr := extractGitCommitDocsRange(cloneCtx, tmpDir, startCommit, endCommit)
 		if extErr != nil {
 			return nil, extErr
 		}
 		if len(commitDocs) == 0 {
-			return nil, gerror.NewCode(
+			return nil, gerror.NewCodef(
 				gcode.CodeInvalidParameter,
-				"未提取到有效代码提交历史（可能均为初始化大提交、合并提交或锁文件变动），请切换为「当前源码快照」模式采集",
+				"在提交范围 #%d~%d 内未提取到有效代码提交（可能起始序号已超过仓库总提交数，或均为合并/锁文件提交），请调小起始序号或切换为「当前源码快照」模式",
+				startCommit, endCommit,
 			)
 		}
 		return finalizeCollectSummary(commitDocs, skipped, 0)
 	default: // GitModeBoth：同时采集有效提交历史与当前源码快照
-		commitDocs, commitSkipped, extErr := extractGitCommitDocs(cloneCtx, tmpDir, maxCommits)
+		commitDocs, commitSkipped, extErr := extractGitCommitDocsRange(cloneCtx, tmpDir, startCommit, endCommit)
 		if extErr != nil {
 			return nil, extErr
 		}

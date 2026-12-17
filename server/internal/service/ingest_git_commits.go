@@ -52,17 +52,52 @@ func normalizeGitMaxCommits(n int) int {
 	return n
 }
 
-// extractGitCommitDocs 从已克隆的 Git 仓库中挖掘有效历史提交（自动跳过 merge、锁文件、二进制与超大初始化提交）。
-func extractGitCommitDocs(ctx context.Context, repoDir string, maxCommits int) ([]SourceDoc, int, error) {
-	maxCommits = normalizeGitMaxCommits(maxCommits)
+// normalizeGitCommitRange 校验并规范化 1-based 闭区间提交范围 [start, end]（从最新提交倒序计数）。
+// 例如 1~200 表示最近 200 条；600~1500 表示跳过最新 599 条后提取第 600~1500 条。
+// 不对 end 做硬上限拦截：若 end 超过仓库实际提交总数，git log 会自动截取到仓库最早提交为止。
+func normalizeGitCommitRange(start, end, legacyMax int) (int, int, error) {
+	if start <= 0 {
+		start = 1
+	}
+	if end <= 0 {
+		if legacyMax > 0 {
+			end = legacyMax
+		} else {
+			end = defaultGitMaxCommits
+		}
+	}
+	if start > end {
+		return 0, 0, gerror.NewCodef(
+			gcode.CodeInvalidParameter,
+			"提交范围无效：起始序号（%d）不能大于结束序号（%d）",
+			start, end,
+		)
+	}
+	return start, end, nil
+}
 
-	logCmd := exec.CommandContext(
-		ctx,
-		"git", "-C", repoDir,
-		"log", "--no-merges",
-		"-n", fmt.Sprintf("%d", maxCommits),
-		"--format=%H%x1f%s%x1f%b%x1e",
-	)
+// extractGitCommitDocs 兼容旧签名：从最新第 1 条起提取最近 maxCommits 条有效历史提交。
+func extractGitCommitDocs(ctx context.Context, repoDir string, maxCommits int) ([]SourceDoc, int, error) {
+	return extractGitCommitDocsRange(ctx, repoDir, 1, normalizeGitMaxCommits(maxCommits))
+}
+
+// extractGitCommitDocsRange 按 1-based 闭区间 [startCommit, endCommit] 挖掘有效历史提交（自动跳过 merge、锁文件、二进制与超大初始化提交）。
+// 若 endCommit 超过仓库实际提交总数，自动以仓库实际最高条数为准，不报错。
+func extractGitCommitDocsRange(ctx context.Context, repoDir string, startCommit, endCommit int) ([]SourceDoc, int, error) {
+	startCommit, endCommit, err := normalizeGitCommitRange(startCommit, endCommit, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	skipCount := startCommit - 1
+	takeCount := endCommit - startCommit + 1
+
+	logArgs := []string{"-C", repoDir, "log", "--no-merges"}
+	if skipCount > 0 {
+		logArgs = append(logArgs, fmt.Sprintf("--skip=%d", skipCount))
+	}
+	logArgs = append(logArgs, "-n", fmt.Sprintf("%d", takeCount), "--format=%H%x1f%s%x1f%b%x1e")
+
+	logCmd := exec.CommandContext(ctx, "git", logArgs...)
 	var logOut bytes.Buffer
 	logCmd.Stdout = &logOut
 	logCmd.Stderr = &logOut

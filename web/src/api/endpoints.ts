@@ -99,6 +99,8 @@ export interface AnalyzeIngestPayload {
   gitPassword?: string
   gitToken?: string
   gitMode?: GitCollectMode
+  gitCommitStart?: number
+  gitCommitEnd?: number
   gitMaxCommits?: number
   webUrls?: string
   files?: File[]
@@ -143,6 +145,8 @@ export const ingestApi = {
     if (payload.gitPassword) form.append('gitPassword', payload.gitPassword)
     if (payload.gitToken) form.append('gitToken', payload.gitToken)
     if (payload.gitMode) form.append('gitMode', payload.gitMode)
+    if (payload.gitCommitStart) form.append('gitCommitStart', String(payload.gitCommitStart))
+    if (payload.gitCommitEnd) form.append('gitCommitEnd', String(payload.gitCommitEnd))
     if (payload.gitMaxCommits) form.append('gitMaxCommits', String(payload.gitMaxCommits))
     if (payload.webUrls) form.append('webUrls', payload.webUrls)
     if (payload.uploadIds && payload.uploadIds.length > 0) {
