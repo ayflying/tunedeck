@@ -115,39 +115,43 @@ async function handleExportArchive(job: TrainJob) {
       </div>
 
       <div v-else class="table-wrap">
-        <table class="data-table">
+        <table class="data-table job-table">
           <thead>
             <tr>
               <th>任务名称</th>
               <th>底座模型 / 数据集</th>
-              <th>状态</th>
-              <th>进度 / Loss</th>
-              <th>创建时间</th>
-              <th style="width: 380px">操作</th>
+              <th class="col-nowrap">状态</th>
+              <th class="col-nowrap">进度 / Loss</th>
+              <th class="col-nowrap">文件大小</th>
+              <th class="col-nowrap">创建时间</th>
+              <th class="col-nowrap">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="job in jobs" :key="job.id">
-              <td>
-                <strong>{{ job.name }}</strong>
-                <div class="sub mono">{{ job.outputRelDir }}</div>
+              <td class="col-name">
+                <strong class="ellipsis-line" :title="job.name">{{ job.name }}</strong>
+                <div class="sub mono ellipsis-line" :title="job.outputRelDir">{{ job.outputRelDir }}</div>
               </td>
-              <td>
-                <div>{{ job.modelName }}</div>
-                <div class="sub">{{ job.datasetName }}</div>
+              <td class="col-model">
+                <div class="ellipsis-line" :title="job.modelName">{{ job.modelName }}</div>
+                <div class="sub ellipsis-line" :title="job.datasetName">{{ job.datasetName }}</div>
               </td>
-              <td>
+              <td class="col-nowrap">
                 <span class="badge" :class="jobStatusClass(job.status)">
                   {{ jobStatusLabel(job.status) }}
                 </span>
                 <div v-if="job.errorMessage" class="err-hint">{{ job.errorMessage }}</div>
               </td>
-              <td class="mono">
+              <td class="mono col-nowrap">
                 {{ job.progress.toFixed(0) }}%
                 <span v-if="job.currentLoss" class="sub">· loss {{ job.currentLoss.toFixed(4) }}</span>
               </td>
-              <td class="mono">{{ formatTime(job.createdAt) }}</td>
-              <td>
+              <td class="mono col-nowrap">
+                {{ job.outputSizeBytes && job.outputSizeBytes > 0 ? formatBytes(job.outputSizeBytes) : '—' }}
+              </td>
+              <td class="mono col-nowrap">{{ formatTime(job.createdAt) }}</td>
+              <td class="col-actions">
                 <div class="row-actions">
                   <button
                     v-if="job.status === 'succeeded'"
@@ -305,10 +309,49 @@ async function handleExportArchive(job: TrainJob) {
   font-size: 14px;
 }
 
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.job-table th {
+  white-space: nowrap;
+}
+
+.col-nowrap {
+  white-space: nowrap;
+}
+
+.col-name {
+  max-width: 240px;
+}
+
+.col-model {
+  max-width: 220px;
+}
+
+.col-actions {
+  white-space: nowrap;
+}
+
+.ellipsis-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.row-actions :deep(.btn),
+.row-actions .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .empty-box {

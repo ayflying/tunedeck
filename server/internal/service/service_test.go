@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"tunedeck/server/internal/config"
 	"tunedeck/server/internal/model"
 )
 
@@ -145,5 +146,27 @@ func TestParseTrainLogFileTransformersV5QuotedAndIgnoreLoadingBar(t *testing.T) 
 	}
 	if metrics.Speed.SecPerStep != 28.41 || metrics.Speed.TotalTokensEst != int64(297*8*600) {
 		t.Fatalf("应按真实训练步数 297 与 28.41s/it 计算，实际: %+v", metrics.Speed)
+	}
+}
+
+func TestJobServiceFillOutputSize(t *testing.T) {
+	outRoot := t.TempDir()
+	jobDir := filepath.Join(outRoot, "users", "2", "jobs", "j1")
+	ckptDir := filepath.Join(jobDir, "checkpoint-25")
+	if err := os.MkdirAll(ckptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "adapter_model.safetensors"), make([]byte, 1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ckptDir, "trainer_state.json"), make([]byte, 256), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &JobService{cfg: &config.AppConfig{OutputDir: outRoot}}
+	job := &model.TrainJob{OutputRelDir: "users/2/jobs/j1"}
+	svc.fillOutputSize(job)
+	if job.OutputSizeBytes != 1280 {
+		t.Fatalf("期望统计产物总大小 1280 字节，实际: %d", job.OutputSizeBytes)
 	}
 }

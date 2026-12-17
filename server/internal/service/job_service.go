@@ -205,9 +205,16 @@ func (s *JobService) ResumeForUser(ctx context.Context, userID int64, jobID stri
 	return requeued, nil
 }
 
-// ListByUser 返回当前用户名下的所有训练任务。
+// ListByUser 返回当前用户名下的所有训练任务，并补充实时产物目录大小（字节）。
 func (s *JobService) ListByUser(ctx context.Context, userID int64) ([]*model.TrainJob, error) {
-	return s.jobs.ListByUser(ctx, userID)
+	list, err := s.jobs.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range list {
+		s.fillOutputSize(j)
+	}
+	return list, nil
 }
 
 // GetForUser 返回属于当前用户的单个训练任务详情，并在活跃时触发一次即时同步。
@@ -223,7 +230,20 @@ func (s *JobService) GetForUser(ctx context.Context, userID int64, jobID string)
 		s.syncOneJob(ctx, job)
 		job, _ = s.jobs.GetByIDForUser(ctx, jobID, userID)
 	}
+	s.fillOutputSize(job)
 	return job, nil
+}
+
+// fillOutputSize 统计任务输出目录的实际磁盘占用（含 LoRA 权重、检查点与日志），复用公共 calcDirSize。
+func (s *JobService) fillOutputSize(job *model.TrainJob) {
+	if job == nil || job.OutputRelDir == "" || s.cfg == nil || s.cfg.OutputDir == "" {
+		return
+	}
+	absDir, err := safeJoin(s.cfg.OutputDir, job.OutputRelDir)
+	if err != nil {
+		return
+	}
+	job.OutputSizeBytes = calcDirSize(absDir)
 }
 
 // StopForUser 停止当前用户正在运行的训练任务，或直接取消排队中的任务。

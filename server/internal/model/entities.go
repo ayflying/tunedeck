@@ -84,6 +84,7 @@ type TrainJob struct {
 	TotalSteps      int              `json:"totalSteps"`
 	CurrentLoss     float64          `json:"currentLoss"`
 	OutputRelDir    string           `json:"outputRelDir"`
+	OutputSizeBytes int64            `json:"outputSizeBytes"`
 	LogRelPath      string           `json:"logRelPath"`
 	ErrorMessage    string           `json:"errorMessage"`
 	StartedAt       *time.Time       `json:"startedAt"`
