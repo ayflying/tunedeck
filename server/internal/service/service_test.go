@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"tunedeck/server/internal/config"
+	"tunedeck/server/internal/consts"
 	"tunedeck/server/internal/model"
 )
 
@@ -168,5 +169,35 @@ func TestJobServiceFillOutputSize(t *testing.T) {
 	svc.fillOutputSize(job)
 	if job.OutputSizeBytes != 1280 {
 		t.Fatalf("期望统计产物总大小 1280 字节，实际: %d", job.OutputSizeBytes)
+	}
+}
+
+func TestSelectDashboardRunningJobs(t *testing.T) {
+	// 场景 1：排队中的新任务排在最前，首页仍必须聚焦正在运行中的任务，且不返回排队/历史任务。
+	jobs := []*model.TrainJob{
+		{ID: "queued-new", Name: "yoya star", Status: consts.JobStatusQueued},
+		{ID: "running-1", Name: "yoya_time_server-PT", Status: consts.JobStatusRunning},
+		{ID: "done-old", Name: "测试2", Status: consts.JobStatusSucceeded},
+	}
+	featured, running := selectDashboardRunningJobs(jobs)
+	if featured == nil || featured.ID != "running-1" {
+		t.Fatalf("期望聚焦运行中任务 running-1，实际: %+v", featured)
+	}
+	if len(running) != 1 || running[0].ID != "running-1" {
+		t.Fatalf("期望运行中任务列表仅含 running-1，实际: %+v", running)
+	}
+
+	// 场景 2：仅存在排队与历史任务时，首页聚焦任务为空且列表为空切片（非 nil）。
+	idleJobs := []*model.TrainJob{
+		{ID: "queued-only", Name: "排队任务", Status: consts.JobStatusQueued},
+		{ID: "succeeded-only", Name: "历史成功任务", Status: consts.JobStatusSucceeded},
+		{ID: "failed-only", Name: "历史失败任务", Status: consts.JobStatusFailed},
+	}
+	featuredIdle, runningIdle := selectDashboardRunningJobs(idleJobs)
+	if featuredIdle != nil {
+		t.Fatalf("无运行中任务时不应回退到排队或历史任务，实际: %+v", featuredIdle)
+	}
+	if runningIdle == nil || len(runningIdle) != 0 {
+		t.Fatalf("无运行中任务时应返回空非 nil 切片，实际: %#v", runningIdle)
 	}
 }

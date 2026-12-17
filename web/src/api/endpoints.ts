@@ -44,10 +44,7 @@ export const authApi = {
 export const systemApi = {
   status: () =>
     request<{ trainer: TrainerHealth; defaultHyperparams: TrainHyperparams }>('/system/status'),
-  dashboard: (jobId = '') => {
-    const query = jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''
-    return request<DashboardData>(`/dashboard${query}`)
-  },
+  dashboard: () => request<DashboardData>('/dashboard'),
   models: () => request<{ models: BaseModel[] }>('/models'),
 }
 

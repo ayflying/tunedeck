@@ -8,11 +8,7 @@ import RingGauge from '@/components/RingGauge.vue'
 import ThroughputChartCard from '@/components/ThroughputChartCard.vue'
 import TrainStageStepper from '@/components/TrainStageStepper.vue'
 import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
-import type { DashboardData, TrainJob } from '@/types/api'
-
-defineProps<{
-  jobs: TrainJob[]
-}>()
+import type { DashboardData } from '@/types/api'
 
 defineEmits<{
   goWorkbench: []
@@ -21,24 +17,18 @@ defineEmits<{
 }>()
 
 const data = ref<DashboardData | null>(null)
-const selectedJobId = ref('')
 const loading = ref(false)
 let refreshTimer: number | null = null
 
 async function fetchDashboard() {
   loading.value = true
   try {
-    data.value = await systemApi.dashboard(selectedJobId.value)
+    data.value = await systemApi.dashboard()
   } catch {
     // 忽略单次轮询网络抖动
   } finally {
     loading.value = false
   }
-}
-
-function onSelectJob(id: string) {
-  selectedJobId.value = id
-  void fetchDashboard()
 }
 
 const primaryGpu = computed(() => data.value?.resources.gpus[0] || null)
@@ -48,8 +38,14 @@ const vramPercent = computed(() => {
   return (g.memoryUsedMb / g.memoryTotalMb) * 100
 })
 
-const featured = computed(() => data.value?.featuredJob || null)
-const speed = computed(() => data.value?.speed || null)
+const featured = computed(() => {
+  const job = data.value?.featuredJob || null
+  return job && job.status === 'running' ? job : null
+})
+const runningJobs = computed(() =>
+  (data.value?.recentJobs || []).filter((job) => job.status === 'running'),
+)
+const speed = computed(() => (featured.value ? data.value?.speed || null : null))
 
 const progressColor = computed(() => {
   const st = featured.value?.status
@@ -161,7 +157,7 @@ onUnmounted(() => {
             </span>
           </div>
           <div class="kpi-main mono">
-            {{ featured ? `${featured.currentStep} / ${featured.totalSteps || '—'} 步` : '暂无任务' }}
+            {{ featured ? `${featured.currentStep} / ${featured.totalSteps || '—'} 步` : '暂无进行中任务' }}
           </div>
           <div class="kpi-sub mono">
             <template v-if="featured">
@@ -169,7 +165,7 @@ onUnmounted(() => {
               {{ featured.hyperparams.numTrainEpochs }} · Loss
               {{ featured.currentLoss ? featured.currentLoss.toFixed(4) : '—' }}
             </template>
-            <template v-else>点击右上角「发起新训练」开始微调</template>
+            <template v-else>当前无运行中训练，点击右上角「发起新训练」开始微调</template>
           </div>
         </div>
       </article>
@@ -239,14 +235,11 @@ onUnmounted(() => {
     <!-- 中部第一排：Loss 收敛曲线 + 吞吐/学习率/梯度多视图曲线 -->
     <div class="charts-grid">
       <LossChartCard
-        :points="data?.lossCurve || []"
-        :jobs="jobs"
-        :selected-job-id="selectedJobId"
+        :points="featured ? data?.lossCurve || [] : []"
         :featured-job="featured"
-        @select-job="onSelectJob"
         @go-workbench="$emit('goWorkbench')"
       />
-      <ThroughputChartCard :points="data?.lossCurve || []" />
+      <ThroughputChartCard :points="featured ? data?.lossCurve || [] : []" />
     </div>
 
     <!-- 中部第二排：实时 GPU/主机资源曲线 + 实时训练日志摘要 -->
@@ -257,27 +250,27 @@ onUnmounted(() => {
         <div class="feed-head">
           <div>
             <h3>实时训练日志动态</h3>
-            <p class="sub">展示当前聚焦任务最近 16 行输出，点击右上角进入完整日志监视台</p>
+            <p class="sub">展示当前运行中任务最近 16 行输出，点击右上角进入完整日志监视台</p>
           </div>
           <button type="button" class="btn btn-sm" @click="$emit('goWorkbench')">打开完整终端</button>
         </div>
         <pre class="feed-pre mono">{{
-          data?.logTail && data.logTail.length > 0
+          featured && data?.logTail && data.logTail.length > 0
             ? data.logTail.join('\n')
-            : '暂无日志输出。发起训练后，模型加载、步数耗时、Loss 和保存进度会在这里实时滚动。'
+            : '当前暂无正在进行的训练任务。发起训练后，模型加载、步数耗时、Loss 和保存进度会在这里实时滚动。'
         }}</pre>
       </section>
     </div>
 
-    <!-- 底部最近训练记录 -->
+    <!-- 底部当前运行中训练任务 -->
     <section class="panel recent-box">
       <div class="recent-head">
-        <h3>最近训练任务（点击任意行可切换上方所有图表聚焦该任务）</h3>
+        <h3>正在进行的训练任务</h3>
         <button type="button" class="btn btn-sm" @click="$emit('goJobs')">查看全部任务</button>
       </div>
 
-      <div v-if="!data || data.recentJobs.length === 0" class="empty-recent">
-        还没有训练记录。先在「我的数据集」上传数据或导入内置示例，再到「训练工作台」一键开始训练。
+      <div v-if="runningJobs.length === 0" class="empty-recent">
+        当前暂无正在进行的训练任务。如需查看排队中或历史任务，请点击右上角「查看全部任务」。
       </div>
 
       <div v-else class="table-wrap">
@@ -294,13 +287,7 @@ onUnmounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr
-              v-for="job in data.recentJobs"
-              :key="job.id"
-              class="clickable-row"
-              :class="{ 'row-selected': featured?.id === job.id }"
-              @click="onSelectJob(job.id)"
-            >
+            <tr v-for="job in runningJobs" :key="job.id">
               <td><strong>{{ job.name }}</strong></td>
               <td class="mono">{{ job.modelName }}</td>
               <td>{{ job.datasetName }}</td>
@@ -546,14 +533,6 @@ onUnmounted(() => {
   border-radius: var(--radius-sm);
   color: var(--ink-muted);
   font-size: 13px;
-}
-
-.clickable-row {
-  cursor: pointer;
-}
-
-.row-selected {
-  background: var(--accent-soft) !important;
 }
 
 .inline-prog {

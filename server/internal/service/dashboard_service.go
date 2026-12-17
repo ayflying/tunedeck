@@ -55,8 +55,23 @@ func NewDashboardService(
 	}
 }
 
-// Build 为指定用户构建首页仪表盘快照；若传入 selectedJobID，则聚焦展示该任务的 Loss 与速率。
-func (s *DashboardService) Build(ctx context.Context, userID int64, selectedJobID string) (*DashboardData, error) {
+// selectDashboardRunningJobs 从用户任务列表中仅筛选正在运行（running）的任务作为首页聚焦与展示对象，
+// 不回退到排队中或历史任务。
+func selectDashboardRunningJobs(jobs []*model.TrainJob) (*model.TrainJob, []*model.TrainJob) {
+	running := make([]*model.TrainJob, 0)
+	for _, j := range jobs {
+		if j != nil && j.Status == consts.JobStatusRunning {
+			running = append(running, j)
+		}
+	}
+	if len(running) == 0 {
+		return nil, running
+	}
+	return running[0], running
+}
+
+// Build 为指定用户构建首页仪表盘快照，仅聚焦展示当前正在运行（running）的训练任务。
+func (s *DashboardService) Build(ctx context.Context, userID int64, _ string) (*DashboardData, error) {
 	jobs, err := s.jobs.ListByUser(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -82,33 +97,18 @@ func (s *DashboardService) Build(ctx context.Context, userID int64, selectedJobI
 		}
 	}
 
-	var featured *model.TrainJob
 	for _, j := range jobs {
 		switch j.Status {
-		case consts.JobStatusQueued, consts.JobStatusRunning:
+		case consts.JobStatusRunning:
 			summary.RunningJobs++
 		case consts.JobStatusSucceeded:
 			summary.SucceededJobs++
 		case consts.JobStatusFailed:
 			summary.FailedJobs++
 		}
-		if selectedJobID != "" && j.ID == selectedJobID {
-			featured = j
-		}
 	}
 
-	// 未显式指定任务时：优先选中当前运行中的任务，否则选中最近创建的任务。
-	if featured == nil && len(jobs) > 0 {
-		for _, j := range jobs {
-			if j.Status == consts.JobStatusRunning || j.Status == consts.JobStatusQueued {
-				featured = j
-				break
-			}
-		}
-		if featured == nil {
-			featured = jobs[0]
-		}
-	}
+	featured, runningJobs := selectDashboardRunningJobs(jobs)
 
 	parsed := ParsedLogMetrics{LossCurve: []LossPoint{}, LogTail: []string{}}
 	if featured != nil && featured.LogRelPath != "" {
@@ -135,11 +135,6 @@ func (s *DashboardService) Build(ctx context.Context, userID int64, selectedJobI
 		}
 	}
 
-	recentLimit := len(jobs)
-	if recentLimit > 6 {
-		recentLimit = 6
-	}
-
 	return &DashboardData{
 		Summary:     summary,
 		Resources:   s.telemetry.Snapshot(ctx),
@@ -147,6 +142,6 @@ func (s *DashboardService) Build(ctx context.Context, userID int64, selectedJobI
 		Speed:       parsed.Speed,
 		LossCurve:   parsed.LossCurve,
 		LogTail:     parsed.LogTail,
-		RecentJobs:  jobs[:recentLimit],
+		RecentJobs:  runningJobs,
 	}, nil
 }

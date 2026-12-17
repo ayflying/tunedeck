@@ -260,7 +260,6 @@ onUnmounted(() => {
       <main class="content-area">
         <DashboardPanel
           v-if="activeTab === 'dashboard'"
-          :jobs="jobs"
           @go-workbench="navigate('workbench')"
           @go-datasets="navigate('datasets'); loadDatasets()"
           @go-jobs="navigate('jobs'); loadJobs()"

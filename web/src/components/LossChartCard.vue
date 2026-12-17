@@ -4,13 +4,10 @@ import type { LossPoint, TrainJob } from '@/types/api'
 
 const props = defineProps<{
   points: LossPoint[]
-  jobs: TrainJob[]
-  selectedJobId: string
   featuredJob: TrainJob | null
 }>()
 
 defineEmits<{
-  selectJob: [jobId: string]
   goWorkbench: []
 }>()
 
@@ -114,21 +111,12 @@ const hoveredPoint = computed(() => {
             <span v-if="stats.dropPct > 0" class="drop-pill">下降 {{ stats.dropPct.toFixed(1) }}%</span>
           </template>
         </p>
-        <p v-else class="sub">展示每一步的真实训练损失变化</p>
+        <p v-else class="sub">展示当前运行中任务每一步的真实训练损失变化</p>
       </div>
-
-      <select
-        v-if="jobs.length > 0"
-        class="select job-picker"
-        :value="selectedJobId || featuredJob?.id || ''"
-        @change="$emit('selectJob', ($event.target as HTMLSelectElement).value)"
-      >
-        <option v-for="j in jobs" :key="j.id" :value="j.id">{{ j.name }}</option>
-      </select>
     </div>
 
     <div v-if="points.length === 0" class="empty-chart">
-      <p>当前任务暂无 Loss 曲线记录</p>
+      <p>{{ featuredJob ? '当前任务暂无 Loss 曲线记录' : '当前暂无正在进行的训练任务' }}</p>
       <button type="button" class="btn btn-primary btn-sm" @click="$emit('goWorkbench')">
         前往训练工作台
       </button>
@@ -234,13 +222,6 @@ const hoveredPoint = computed(() => {
   background: var(--signal-ok-soft);
   color: var(--signal-ok);
   font-weight: 600;
-}
-
-.job-picker {
-  height: 30px;
-  width: auto;
-  max-width: 220px;
-  font-size: 12.5px;
 }
 
 .empty-chart {
