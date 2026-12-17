@@ -231,6 +231,22 @@ export interface IngestAnalysis {
   previewWarning?: string
 }
 
+export interface IngestUploadInit {
+  uploadId: string
+  filename: string
+  fileSize: number
+  chunkSize: number
+  totalChunks: number
+}
+
+export interface IngestUploadChunkResult {
+  uploadId: string
+  chunkIndex: number
+  uploadedChunks: number
+  totalChunks: number
+  completed: boolean
+}
+
 export interface IngestTask {
   id: string
   sessionId: string

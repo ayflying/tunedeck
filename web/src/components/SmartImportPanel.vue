@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ingestApi } from '@/api/endpoints'
-import { formatTime } from '@/api/http'
+import { formatBytes, formatTime } from '@/api/http'
+import {
+  shouldUseChunkedUpload,
+  uploadFilesInChunks,
+  type ChunkUploadProgress,
+} from '@/utils/chunkUploader'
 import type { GitCollectMode, IngestAnalysis, IngestSourceType, IngestTask } from '@/types/api'
 
 const emit = defineEmits<{
@@ -28,6 +33,16 @@ const analyzing = ref(false)
 const previewing = ref(false)
 const converting = ref(false)
 const errorMsg = ref('')
+const uploadProgress = ref<ChunkUploadProgress | null>(null)
+const analyzeStageText = ref('')
+let uploadAbortController: AbortController | null = null
+
+const selectedTotalBytes = computed(() =>
+  selectedFiles.value.reduce((acc, f) => acc + f.size, 0),
+)
+const willUseChunkedUpload = computed(
+  () => sourceType.value === 'files' && shouldUseChunkedUpload(selectedFiles.value),
+)
 
 // 当前 AI 分析与试转预览结果（支持用户手动纠正）
 const analysis = ref<IngestAnalysis | null>(null)
@@ -120,27 +135,65 @@ async function handleAnalyze() {
   }
 
   analyzing.value = true
+  uploadProgress.value = null
+  analyzeStageText.value = ''
+  uploadAbortController = new AbortController()
+  const signal = uploadAbortController.signal
   try {
-    const res = await ingestApi.analyze({
-      name: form.name.trim(),
-      sourceType: sourceType.value,
-      instruction: form.instruction.trim(),
-      gitUrl: form.gitUrl.trim(),
-      gitBranch: form.gitBranch.trim(),
-      gitUsername: gitAuthMode.value === 'password' ? form.gitUsername.trim() : '',
-      gitPassword: gitAuthMode.value === 'password' ? form.gitPassword.trim() : '',
-      gitToken: gitAuthMode.value === 'token' ? form.gitToken.trim() : '',
-      gitMode: sourceType.value === 'git' ? form.gitMode : undefined,
-      gitMaxCommits: sourceType.value === 'git' ? form.gitMaxCommits : undefined,
-      webUrls: form.webUrls.trim(),
-      files: sourceType.value === 'files' ? selectedFiles.value : undefined,
-    })
+    let directFiles: File[] | undefined
+    let uploadIds: string[] | undefined
+
+    if (sourceType.value === 'files') {
+      const staged = await uploadFilesInChunks(
+        selectedFiles.value,
+        (progress) => {
+          uploadProgress.value = progress
+        },
+        signal,
+      )
+      if (staged.uploadIds.length > 0) {
+        uploadIds = staged.uploadIds
+        analyzeStageText.value = '分片上传完成，正在解压扫描并由 AI 试转预览…'
+      } else {
+        directFiles = staged.directFiles
+      }
+    }
+
+    const res = await ingestApi.analyze(
+      {
+        name: form.name.trim(),
+        sourceType: sourceType.value,
+        instruction: form.instruction.trim(),
+        gitUrl: form.gitUrl.trim(),
+        gitBranch: form.gitBranch.trim(),
+        gitUsername: gitAuthMode.value === 'password' ? form.gitUsername.trim() : '',
+        gitPassword: gitAuthMode.value === 'password' ? form.gitPassword.trim() : '',
+        gitToken: gitAuthMode.value === 'token' ? form.gitToken.trim() : '',
+        gitMode: sourceType.value === 'git' ? form.gitMode : undefined,
+        gitMaxCommits: sourceType.value === 'git' ? form.gitMaxCommits : undefined,
+        webUrls: form.webUrls.trim(),
+        files: directFiles,
+        uploadIds,
+      },
+      signal,
+    )
     applyAnalysis(res.analysis, true)
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '采集与智能分析失败'
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      errorMsg.value = '已取消文件上传'
+    } else {
+      errorMsg.value = err instanceof Error ? err.message : '采集与智能分析失败'
+    }
   } finally {
     analyzing.value = false
+    uploadProgress.value = null
+    analyzeStageText.value = ''
+    uploadAbortController = null
   }
+}
+
+function handleAbortUpload() {
+  uploadAbortController?.abort()
 }
 
 function applyAnalysis(data: IngestAnalysis, resetLimit = false) {
@@ -328,6 +381,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  uploadAbortController?.abort()
   if (pollTimer !== null) {
     window.clearInterval(pollTimer)
     pollTimer = null
@@ -376,7 +430,9 @@ onUnmounted(() => {
     <form class="ingest-form" @submit.prevent="handleAnalyze">
       <div v-if="sourceType === 'files'" class="grid-2">
         <div>
-          <label class="field-label" for="ing-files">选择源码、文档或 .zip 压缩包（支持多选）</label>
+          <label class="field-label" for="ing-files">
+            选择源码、文档或 .zip 压缩包（多选，大文件自动 5MB 分片上传，单文件最高 2GB）
+          </label>
           <input
             id="ing-files"
             class="input file-input"
@@ -386,8 +442,10 @@ onUnmounted(() => {
             @change="onFilesChange"
           />
           <div v-if="selectedFiles.length > 0" class="hint mono">
-            已选 {{ selectedFiles.length }} 个文件：{{ selectedFiles.slice(0, 3).map((f) => f.name).join('、')
+            已选 {{ selectedFiles.length }} 个文件（共 {{ formatBytes(selectedTotalBytes) }}）：{{
+              selectedFiles.slice(0, 3).map((f) => f.name).join('、')
             }}{{ selectedFiles.length > 3 ? '…' : '' }}
+            <span v-if="willUseChunkedUpload"> · 将自动启用 5MB 分片上传</span>
           </div>
         </div>
         <div>
@@ -529,11 +587,52 @@ onUnmounted(() => {
 
       <div class="form-footer">
         <span class="hint">
-          自动过滤 <code>node_modules</code> / <code>.git</code> / 锁文件 / 二进制文件；先预览 3 条再全量转换，避免误消耗 Token。
+          自动过滤 <code>node_modules</code> / <code>.git</code> / 锁文件 / 二进制文件；大体积 ZIP 自动分片上传并流式解压；先预览 3 条再全量转换。
         </span>
-        <button type="submit" class="btn btn-primary" :disabled="analyzing">
-          {{ analyzing ? '正在采集并由 AI 分析…' : '采集并由 AI 智能分析' }}
-        </button>
+        <div class="footer-actions">
+          <button
+            v-if="analyzing && uploadProgress"
+            type="button"
+            class="btn btn-danger btn-sm"
+            @click="handleAbortUpload"
+          >
+            取消上传
+          </button>
+          <button type="submit" class="btn btn-primary" :disabled="analyzing">
+            {{
+              analyzing
+                ? analyzeStageText
+                  ? '正在解压并由 AI 分析…'
+                  : uploadProgress
+                    ? `分片上传中 ${uploadProgress.percent}%…`
+                    : '正在采集并由 AI 分析…'
+                : '采集并由 AI 智能分析'
+            }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="analyzing && (uploadProgress || analyzeStageText)" class="upload-progress-box">
+        <div class="upload-progress-head mono">
+          <span v-if="analyzeStageText">{{ analyzeStageText }}</span>
+          <span v-else-if="uploadProgress">
+            正在分片上传（{{ uploadProgress.fileIndex }}/{{ uploadProgress.fileCount }}）：{{
+              uploadProgress.fileName
+            }}
+            · 第 {{ uploadProgress.uploadedChunks }}/{{ uploadProgress.totalChunks }} 片
+          </span>
+          <span v-if="uploadProgress">
+            {{ formatBytes(uploadProgress.uploadedBytes) }} / {{ formatBytes(uploadProgress.totalBytes) }}（{{
+              uploadProgress.percent
+            }}%）
+          </span>
+        </div>
+        <div class="progress-track upload-track">
+          <div
+            class="progress-fill"
+            :style="{ width: `${Math.max(3, uploadProgress ? uploadProgress.percent : 100)}%` }"
+          />
+        </div>
       </div>
     </form>
 
@@ -1099,6 +1198,38 @@ onUnmounted(() => {
   display: flex;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.upload-progress-box {
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.upload-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.upload-track {
+  max-width: none;
+  height: 6px;
 }
 
 @media (max-width: 860px) {

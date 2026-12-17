@@ -2,8 +2,11 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"strings"
 
+	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/errors/gerror"
 	"github.com/gogf/gf/v2/frame/g"
 
@@ -55,23 +58,101 @@ func (c *IngestController) Analyze(ctx context.Context, req *datasetv1.AnalyzeIn
 	}
 
 	analysis, err := c.ingestSvc.Analyze(ctx, user.ID, service.AnalyzeIngestInput{
-		Name:        req.Name,
-		SourceType:  req.SourceType,
-		Instruction: req.Instruction,
-		GitURL:      req.GitURL,
-		GitBranch:   req.GitBranch,
+		Name:          req.Name,
+		SourceType:    req.SourceType,
+		Instruction:   req.Instruction,
+		GitURL:        req.GitURL,
+		GitBranch:     req.GitBranch,
 		GitUsername:   req.GitUsername,
 		GitPassword:   req.GitPassword,
 		GitToken:      req.GitToken,
 		GitMode:       req.GitMode,
 		GitMaxCommits: req.GitMaxCommits,
 		WebURLs:       req.WebURLs,
-		Files:       uploaded,
+		Files:         uploaded,
+		UploadIDs:     parseUploadIDList(req.UploadIDs),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &datasetv1.AnalyzeIngestRes{Analysis: analysis}, nil
+}
+
+func (c *IngestController) InitUpload(ctx context.Context, req *datasetv1.InitIngestUploadReq) (*datasetv1.InitIngestUploadRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	view, err := c.ingestSvc.InitUpload(ctx, user.ID, service.InitUploadInput{
+		Filename:  req.Filename,
+		FileSize:  req.FileSize,
+		ChunkSize: req.ChunkSize,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &datasetv1.InitIngestUploadRes{Upload: view}, nil
+}
+
+func (c *IngestController) UploadChunk(ctx context.Context, req *datasetv1.UploadIngestChunkReq) (*datasetv1.UploadIngestChunkRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	httpReq := g.RequestFromCtx(ctx)
+	if httpReq == nil {
+		return nil, gerror.NewCode(gcode.CodeInternalError, "无法获取 HTTP 请求上下文")
+	}
+	uf := httpReq.GetUploadFile("chunk")
+	if uf == nil {
+		uf = httpReq.GetUploadFile("file")
+	}
+	if uf == nil {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "缺少分片文件数据（字段名 chunk）")
+	}
+	f, err := uf.Open()
+	if err != nil {
+		return nil, gerror.Wrap(err, "打开分片文件流失败")
+	}
+	defer f.Close()
+
+	view, err := c.ingestSvc.UploadChunk(ctx, user.ID, req.ID, req.ChunkIndex, f)
+	if err != nil {
+		return nil, err
+	}
+	return &datasetv1.UploadIngestChunkRes{Chunk: view}, nil
+}
+
+func (c *IngestController) AbortUpload(ctx context.Context, req *datasetv1.AbortIngestUploadReq) (*datasetv1.CancelIngestTaskRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err = c.ingestSvc.AbortUpload(ctx, user.ID, req.ID); err != nil {
+		return nil, err
+	}
+	return &datasetv1.CancelIngestTaskRes{OK: true}, nil
+}
+
+func parseUploadIDList(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if strings.HasPrefix(s, "[") {
+		var arr []string
+		if err := json.Unmarshal([]byte(s), &arr); err == nil {
+			return arr
+		}
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if id := strings.TrimSpace(p); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (c *IngestController) RePreview(ctx context.Context, req *datasetv1.RePreviewIngestReq) (*datasetv1.AnalyzeIngestRes, error) {

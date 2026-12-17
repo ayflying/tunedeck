@@ -13,6 +13,8 @@ import type {
   IngestAnalysis,
   IngestSourceType,
   IngestTask,
+  IngestUploadChunkResult,
+  IngestUploadInit,
   ModelDownloadTask,
   ModelExport,
   StartModelDownloadPayload,
@@ -99,10 +101,37 @@ export interface AnalyzeIngestPayload {
   gitMaxCommits?: number
   webUrls?: string
   files?: File[]
+  uploadIds?: string[]
 }
 
 export const ingestApi = {
-  analyze: (payload: AnalyzeIngestPayload) => {
+  initUpload: (
+    payload: { filename: string; fileSize: number; chunkSize?: number },
+    signal?: AbortSignal,
+  ) =>
+    request<{ upload: IngestUploadInit }>('/datasets/ingest/uploads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    }),
+  uploadChunk: (uploadId: string, chunkIndex: number, blob: Blob, signal?: AbortSignal) => {
+    const form = new FormData()
+    form.append('chunkIndex', String(chunkIndex))
+    form.append('chunk', blob, `chunk-${chunkIndex}.part`)
+    return request<{ chunk: IngestUploadChunkResult }>(
+      `/datasets/ingest/uploads/${encodeURIComponent(uploadId)}/chunks`,
+      {
+        method: 'POST',
+        body: form,
+        signal,
+      },
+    )
+  },
+  abortUpload: (uploadId: string) =>
+    request<{ ok: boolean }>(`/datasets/ingest/uploads/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+    }),
+  analyze: (payload: AnalyzeIngestPayload, signal?: AbortSignal) => {
     const form = new FormData()
     form.append('sourceType', payload.sourceType)
     if (payload.name) form.append('name', payload.name)
@@ -115,6 +144,9 @@ export const ingestApi = {
     if (payload.gitMode) form.append('gitMode', payload.gitMode)
     if (payload.gitMaxCommits) form.append('gitMaxCommits', String(payload.gitMaxCommits))
     if (payload.webUrls) form.append('webUrls', payload.webUrls)
+    if (payload.uploadIds && payload.uploadIds.length > 0) {
+      form.append('uploadIds', payload.uploadIds.join(','))
+    }
     if (payload.files) {
       for (const f of payload.files) {
         form.append('files', f)
@@ -123,6 +155,7 @@ export const ingestApi = {
     return request<{ analysis: IngestAnalysis }>('/datasets/ingest/analyze', {
       method: 'POST',
       body: form,
+      signal,
     })
   },
   rePreview: (

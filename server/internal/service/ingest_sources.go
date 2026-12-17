@@ -29,16 +29,18 @@ import (
 const (
 	maxIngestFiles      = 10000
 	maxIngestTotalBytes = 200 * 1024 * 1024 // 单次导入提取文本总上限 200MB
-	maxSingleDocBytes   = 1024 * 1024       // 单文件最多读取 1MB
-	maxZipUploadBytes   = 200 * 1024 * 1024
+	maxSingleDocBytes   = 1024 * 1024       // 单源码文件最多读取 1MB
+	maxSingleTextBytes  = 50 * 1024 * 1024  // 单个纯文本/JSONL/Markdown 文件最多读取 50MB
+	maxZipUploadBytes   = 2 * 1024 * 1024 * 1024
 	maxWebURLsPerBatch  = 30
 	maxWebPageBytes     = 5 * 1024 * 1024
 )
 
-// UploadedSourceFile 表示从 HTTP multipart 中读取的单个上传文件。
+// UploadedSourceFile 表示用户上传的单个文件（支持内存直传或大文件分片落盘后的本地路径读取）。
 type UploadedSourceFile struct {
-	Filename string
-	Content  []byte
+	Filename  string
+	Content   []byte
+	LocalPath string // 非空时直接从磁盘流式读取或解压 ZIP，避免大文件占满内存
 }
 
 // SourceDoc 表示采集清洗后的单份可读文本/源码文档。
@@ -129,42 +131,79 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 		totalBytes += len(doc.Content)
 	}
 
+	readZipEntries := func(zipFiles []*zip.File) {
+		for _, zf := range zipFiles {
+			if zf.FileInfo().IsDir() {
+				continue
+			}
+			cleanPath := normalizeSourceRelPath(zf.Name)
+			if cleanPath == "" || shouldIgnorePath(cleanPath) {
+				skipped++
+				continue
+			}
+			if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
+				truncated++
+				continue
+			}
+			rc, openErr := zf.Open()
+			if openErr != nil {
+				skipped++
+				continue
+			}
+			docLimit := maxDocBytesForPath(cleanPath)
+			raw, readErr := io.ReadAll(io.LimitReader(rc, int64(docLimit)+1))
+			_ = rc.Close()
+			if readErr != nil {
+				skipped++
+				continue
+			}
+			addDoc(cleanPath, raw)
+		}
+	}
+
 	for _, f := range files {
 		ext := strings.ToLower(filepath.Ext(f.Filename))
 		if ext == ".zip" {
-			if len(f.Content) > maxZipUploadBytes {
-				return nil, gerror.NewCode(gcode.CodeInvalidParameter, "单个 ZIP 压缩包不能超过 200MB")
+			if f.LocalPath != "" {
+				fi, statErr := os.Stat(f.LocalPath)
+				if statErr != nil {
+					return nil, gerror.Wrapf(statErr, "读取已上传的 ZIP 文件 %s 失败", f.Filename)
+				}
+				if fi.Size() > maxZipUploadBytes {
+					return nil, gerror.NewCode(gcode.CodeInvalidParameter, "单个 ZIP 压缩包不能超过 2GB")
+				}
+				zrc, openErr := zip.OpenReader(f.LocalPath)
+				if openErr != nil {
+					return nil, gerror.NewCodef(gcode.CodeInvalidParameter, "解压 %s 失败: %v", f.Filename, openErr)
+				}
+				readZipEntries(zrc.File)
+				_ = zrc.Close()
+				continue
+			}
+
+			if int64(len(f.Content)) > maxZipUploadBytes {
+				return nil, gerror.NewCode(gcode.CodeInvalidParameter, "单个 ZIP 压缩包不能超过 2GB")
 			}
 			zr, err := zip.NewReader(bytes.NewReader(f.Content), int64(len(f.Content)))
 			if err != nil {
 				return nil, gerror.NewCodef(gcode.CodeInvalidParameter, "解压 %s 失败: %v", f.Filename, err)
 			}
-			for _, zf := range zr.File {
-				if zf.FileInfo().IsDir() {
-					continue
-				}
-				cleanPath := normalizeSourceRelPath(zf.Name)
-				if cleanPath == "" || shouldIgnorePath(cleanPath) {
-					skipped++
-					continue
-				}
-				if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
-					truncated++
-					continue
-				}
-				rc, openErr := zf.Open()
-				if openErr != nil {
-					skipped++
-					continue
-				}
-				raw, readErr := io.ReadAll(io.LimitReader(rc, maxSingleDocBytes+1))
-				_ = rc.Close()
-				if readErr != nil {
-					skipped++
-					continue
-				}
-				addDoc(cleanPath, raw)
+			readZipEntries(zr.File)
+			continue
+		}
+
+		if f.LocalPath != "" {
+			fp, openErr := os.Open(f.LocalPath)
+			if openErr != nil {
+				return nil, gerror.Wrapf(openErr, "读取已上传的文件 %s 失败", f.Filename)
 			}
+			docLimit := maxDocBytesForPath(f.Filename)
+			raw, readErr := io.ReadAll(io.LimitReader(fp, int64(docLimit)+1))
+			_ = fp.Close()
+			if readErr != nil {
+				return nil, gerror.Wrapf(readErr, "读取已上传的文件 %s 失败", f.Filename)
+			}
+			addDoc(f.Filename, raw)
 			continue
 		}
 		addDoc(f.Filename, f.Content)
@@ -570,12 +609,21 @@ func shouldIgnorePath(relPath string) bool {
 	return !codeExtensions[ext] && !textExtensions[ext]
 }
 
+func maxDocBytesForPath(relPath string) int {
+	ext := strings.ToLower(path.Ext(relPath))
+	if textExtensions[ext] {
+		return maxSingleTextBytes
+	}
+	return maxSingleDocBytes
+}
+
 func buildSourceDoc(relPath string, raw []byte) (SourceDoc, bool) {
 	if len(raw) == 0 {
 		return SourceDoc{}, false
 	}
-	if len(raw) > maxSingleDocBytes {
-		raw = raw[:maxSingleDocBytes]
+	limit := maxDocBytesForPath(relPath)
+	if len(raw) > limit {
+		raw = raw[:limit]
 	}
 	if isBinaryPayload(raw) {
 		return SourceDoc{}, false

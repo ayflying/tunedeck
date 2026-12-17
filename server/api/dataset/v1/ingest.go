@@ -19,6 +19,33 @@ type AnalyzeIngestReq struct {
 	GitMode       string `json:"gitMode" d:"commits" dc:"Git 采集模式：commits（提交历史转 SFT）/ snapshot（当前源码快照）/ both（两者合并）"`
 	GitMaxCommits int    `json:"gitMaxCommits" d:"200" dc:"挖掘最近多少条 Git 提交记录（10~500）"`
 	WebURLs       string `json:"webUrls" dc:"来源为 urls 时的网页链接（每行一个）"`
+	UploadIDs     string `json:"uploadIds" dc:"可选，已通过分片上传完成的大文件/ZIP 会话 ID 列表（逗号分隔或 JSON 数组）"`
+}
+
+type InitIngestUploadReq struct {
+	g.Meta    `path:"/datasets/ingest/uploads" method:"post" tags:"智能导入" summary:"初始化大文件/ZIP 分片上传会话"`
+	Filename  string `json:"filename" v:"required#缺少文件名"`
+	FileSize  int64  `json:"fileSize" v:"required|min:1#文件大小必须大于 0"`
+	ChunkSize int64  `json:"chunkSize" dc:"可选，期望分片大小（字节，默认 5MB，范围 1MB~20MB）"`
+}
+
+type InitIngestUploadRes struct {
+	Upload *service.InitUploadView `json:"upload"`
+}
+
+type UploadIngestChunkReq struct {
+	g.Meta     `path:"/datasets/ingest/uploads/{id}/chunks" method:"post" mime:"multipart/form-data" tags:"智能导入" summary:"上传单个分片并按偏移量落盘"`
+	ID         string `json:"id" in:"path" v:"required#缺少上传会话 ID"`
+	ChunkIndex int    `json:"chunkIndex" v:"min:0#分片序号不能小于 0"`
+}
+
+type UploadIngestChunkRes struct {
+	Chunk *service.UploadChunkView `json:"chunk"`
+}
+
+type AbortIngestUploadReq struct {
+	g.Meta `path:"/datasets/ingest/uploads/{id}" method:"delete" tags:"智能导入" summary:"取消分片上传并清理服务端临时文件"`
+	ID     string `json:"id" in:"path" v:"required#缺少上传会话 ID"`
 }
 
 type AnalyzeIngestRes struct {

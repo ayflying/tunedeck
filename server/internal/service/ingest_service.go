@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type AnalyzeIngestInput struct {
 	GitMaxCommits int
 	WebURLs       string
 	Files         []UploadedSourceFile
+	UploadIDs     []string // 可选：通过分片上传接口落盘的大文件/ZIP 会话 ID 列表
 }
 
 // IngestAnalysisView 返回给前端的 AI 识别结果与试转预览，允许用户手动纠正后再全量生成。
@@ -170,13 +172,34 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 
 	switch srcType {
 	case "files":
-		summary, err = collectFromUploads(in.Files)
-		if err == nil && len(in.Files) > 0 {
-			sourceLabel = in.Files[0].Filename
-			if len(in.Files) > 1 {
-				sourceLabel = fmt.Sprintf("%s 等 %d 个文件", in.Files[0].Filename, len(in.Files))
+		allFiles := make([]UploadedSourceFile, 0, len(in.Files)+len(in.UploadIDs))
+		allFiles = append(allFiles, in.Files...)
+		if len(in.UploadIDs) > 0 {
+			staged, resolveErr := s.resolveCompletedUploads(userID, in.UploadIDs)
+			if resolveErr != nil {
+				return nil, resolveErr
 			}
-			defaultName = strings.TrimSuffix(path.Base(strings.ReplaceAll(in.Files[0].Filename, "\\", "/")), path.Ext(in.Files[0].Filename))
+			// 分析提取完成后无论成功或失败均立即清理临时大文件目录，避免占用磁盘空间。
+			defer func() {
+				for _, item := range staged {
+					uploadLocks.Delete(item.UploadID)
+					_ = os.RemoveAll(item.DirPath)
+				}
+			}()
+			for _, item := range staged {
+				allFiles = append(allFiles, UploadedSourceFile{
+					Filename:  item.Filename,
+					LocalPath: item.PayloadPath,
+				})
+			}
+		}
+		summary, err = collectFromUploads(allFiles)
+		if err == nil && len(allFiles) > 0 {
+			sourceLabel = allFiles[0].Filename
+			if len(allFiles) > 1 {
+				sourceLabel = fmt.Sprintf("%s 等 %d 个文件", allFiles[0].Filename, len(allFiles))
+			}
+			defaultName = strings.TrimSuffix(path.Base(strings.ReplaceAll(allFiles[0].Filename, "\\", "/")), path.Ext(allFiles[0].Filename))
 		}
 	case "git":
 		gitMode := normalizeGitMode(in.GitMode)
