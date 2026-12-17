@@ -24,6 +24,9 @@ const models = ref<BaseModel[]>([])
 const datasets = ref<Dataset[]>([])
 const jobs = ref<TrainJob[]>([])
 const loadingStatus = ref(false)
+const loadingJobs = ref(false)
+const loadingModels = ref(false)
+const loggingOut = ref(false)
 const preselectedModel = ref('')
 const preselectedCompareJob = ref('')
 const preselectedExportJob = ref('')
@@ -50,11 +53,14 @@ async function loadStatus() {
 }
 
 async function loadModels() {
+  loadingModels.value = true
   try {
     const res = await systemApi.models()
     models.value = res.models
   } catch {
     models.value = []
+  } finally {
+    loadingModels.value = false
   }
 }
 
@@ -68,11 +74,23 @@ async function loadDatasets() {
 }
 
 async function loadJobs() {
+  loadingJobs.value = true
   try {
     const res = await jobApi.list()
     jobs.value = res.jobs
   } catch {
     jobs.value = []
+  } finally {
+    loadingJobs.value = false
+  }
+}
+
+async function handleLogout() {
+  loggingOut.value = true
+  try {
+    await auth.logout()
+  } finally {
+    loggingOut.value = false
   }
 }
 
@@ -250,7 +268,16 @@ onUnmounted(() => {
           <div class="user-name">{{ auth.user?.displayName || auth.user?.username }}</div>
           <div class="user-meta mono">@{{ auth.user?.username }} · {{ auth.user?.role }}</div>
         </div>
-        <button type="button" class="btn btn-sm logout-btn" @click="auth.logout()">退出登录</button>
+        <button
+          type="button"
+          class="btn btn-sm logout-btn"
+          :class="{ 'is-loading': loggingOut }"
+          :disabled="loggingOut"
+          @click="handleLogout"
+        >
+          <span v-if="loggingOut" class="btn-spinner" aria-hidden="true" />
+          {{ loggingOut ? '退出中…' : '退出登录' }}
+        </button>
       </div>
     </aside>
 
@@ -278,6 +305,7 @@ onUnmounted(() => {
         <JobListPanel
           v-else-if="activeTab === 'jobs'"
           :jobs="jobs"
+          :loading="loadingJobs"
           @changed="loadJobs(); loadStatus()"
           @compare-job="handleCompareJob"
           @export-job="handleExportJob"
@@ -305,7 +333,7 @@ onUnmounted(() => {
         <ModelListPanel
           v-else
           :models="models"
-          :loading="loadingStatus"
+          :loading="loadingModels"
           :is-admin="auth.user?.role === 'admin'"
           @refresh="loadModels"
           @select-for-train="handleSelectModelForTrain"

@@ -8,6 +8,7 @@ import type { ArtifactFile, TrainJob } from '@/types/api'
 
 defineProps<{
   jobs: TrainJob[]
+  loading?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -22,6 +23,10 @@ const logContent = ref('')
 const loadingDetail = ref(false)
 const detailErrorMsg = ref('')
 const exportingJobId = ref('')
+const downloadingPath = ref('')
+const resumingJobId = ref('')
+const stoppingJobId = ref('')
+const deletingJobId = ref('')
 const errorMsg = ref('')
 
 async function inspectJob(job: TrainJob) {
@@ -54,43 +59,55 @@ function handleGoExportFromModal(jobId: string) {
 
 async function handleStop(job: TrainJob) {
   errorMsg.value = ''
+  stoppingJobId.value = job.id
   try {
     await jobApi.stop(job.id)
     emit('changed')
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '停止任务失败'
+  } finally {
+    stoppingJobId.value = ''
   }
 }
 
 async function handleResume(job: TrainJob) {
   errorMsg.value = ''
+  resumingJobId.value = job.id
   try {
     await jobApi.resume(job.id)
     emit('changed')
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '从断点继续训练失败'
+  } finally {
+    resumingJobId.value = ''
   }
 }
 
 async function handleDelete(job: TrainJob) {
   if (!window.confirm(`确认删除任务「${job.name}」及其输出的 LoRA 文件吗？`)) return
   errorMsg.value = ''
+  deletingJobId.value = job.id
   try {
     await jobApi.remove(job.id)
     if (activeJob.value?.id === job.id) activeJob.value = null
     emit('changed')
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '删除任务失败'
+  } finally {
+    deletingJobId.value = ''
   }
 }
 
 async function handleDownload(file: ArtifactFile) {
   if (!activeJob.value) return
   detailErrorMsg.value = ''
+  downloadingPath.value = file.relPath
   try {
     await jobApi.downloadArtifact(activeJob.value.id, file.relPath, file.name)
   } catch (err) {
     detailErrorMsg.value = err instanceof Error ? err.message : '下载失败'
+  } finally {
+    downloadingPath.value = ''
   }
 }
 
@@ -124,7 +141,16 @@ async function handleExportArchive(job: TrainJob) {
             支持多任务持久化排队（重启不丢队列）；训练每 25 步自动存 Checkpoint，中断或重启后可点击「从断点继续」手动恢复。
           </p>
         </div>
-        <button type="button" class="btn btn-sm" @click="$emit('changed')">刷新列表</button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'is-loading': loading }"
+          :disabled="loading"
+          @click="$emit('changed')"
+        >
+          <span v-if="loading" class="btn-spinner" aria-hidden="true" />
+          {{ loading ? '刷新中…' : '刷新列表' }}
+        </button>
       </div>
 
       <div v-if="errorMsg" class="alert-err" style="margin-bottom: 12px">{{ errorMsg }}</div>
@@ -192,35 +218,52 @@ async function handleExportArchive(job: TrainJob) {
                     v-if="job.status === 'succeeded'"
                     type="button"
                     class="btn btn-sm"
+                    :class="{ 'is-loading': exportingJobId === job.id }"
                     :disabled="exportingJobId === job.id"
                     @click="handleExportArchive(job)"
                   >
+                    <span v-if="exportingJobId === job.id" class="btn-spinner" aria-hidden="true" />
                     {{ exportingJobId === job.id ? '打包中…' : '导出 LoRA' }}
                   </button>
                   <button
                     v-if="job.status === 'failed' || job.status === 'cancelled'"
                     type="button"
                     class="btn btn-primary btn-sm"
+                    :class="{ 'is-loading': resumingJobId === job.id }"
+                    :disabled="resumingJobId === job.id"
                     @click="handleResume(job)"
                   >
-                    从断点继续
+                    <span v-if="resumingJobId === job.id" class="btn-spinner" aria-hidden="true" />
+                    {{ resumingJobId === job.id ? '恢复中…' : '从断点继续' }}
                   </button>
                   <button type="button" class="btn btn-sm" @click="inspectJob(job)">产物与日志</button>
                   <button
                     v-if="job.status === 'running' || job.status === 'queued'"
                     type="button"
                     class="btn btn-danger btn-sm"
+                    :class="{ 'is-loading': stoppingJobId === job.id }"
+                    :disabled="stoppingJobId === job.id"
                     @click="handleStop(job)"
                   >
-                    {{ job.status === 'queued' ? '取消排队' : '停止' }}
+                    <span v-if="stoppingJobId === job.id" class="btn-spinner" aria-hidden="true" />
+                    {{
+                      stoppingJobId === job.id
+                        ? '处理中…'
+                        : job.status === 'queued'
+                          ? '取消排队'
+                          : '停止'
+                    }}
                   </button>
                   <button
                     v-if="job.status !== 'running'"
                     type="button"
                     class="btn btn-danger btn-sm"
+                    :class="{ 'is-loading': deletingJobId === job.id }"
+                    :disabled="deletingJobId === job.id"
                     @click="handleDelete(job)"
                   >
-                    删除
+                    <span v-if="deletingJobId === job.id" class="btn-spinner" aria-hidden="true" />
+                    {{ deletingJobId === job.id ? '删除中…' : '删除' }}
                   </button>
                 </div>
               </td>
@@ -236,6 +279,7 @@ async function handleExportArchive(job: TrainJob) {
       :log-content="logContent"
       :loading="loadingDetail"
       :exporting="Boolean(activeJob && exportingJobId === activeJob.id)"
+      :downloading-path="downloadingPath"
       :error-msg="detailErrorMsg"
       @close="closeDetail"
       @refresh="activeJob && inspectJob(activeJob)"

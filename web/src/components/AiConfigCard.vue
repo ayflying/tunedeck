@@ -144,10 +144,23 @@ onMounted(() => {
         </div>
 
         <div class="cfg-actions">
-          <button type="button" class="btn btn-sm" :disabled="testing || saving" @click="handleTest">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'is-loading': testing }"
+            :disabled="testing || saving"
+            @click="handleTest"
+          >
+            <span v-if="testing" class="btn-spinner" aria-hidden="true" />
             {{ testing ? '测试中…' : '测试连接' }}
           </button>
-          <button type="submit" class="btn btn-primary btn-sm" :disabled="saving || testing">
+          <button
+            type="submit"
+            class="btn btn-primary btn-sm"
+            :class="{ 'is-loading': saving }"
+            :disabled="saving || testing"
+          >
+            <span v-if="saving" class="btn-spinner" aria-hidden="true" />
             {{ saving ? '保存中…' : '保存配置' }}
           </button>
         </div>

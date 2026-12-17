@@ -48,8 +48,15 @@ async function handleDelete(model: BaseModel) {
           <h2>公共底座模型</h2>
           <p class="desc">自动扫描挂载目录 <code>/models</code> 下的底座权重，所有用户只读共享。</p>
         </div>
-        <button type="button" class="btn btn-sm" :disabled="loading" @click="$emit('refresh')">
-          重新扫描
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'is-loading': loading }"
+          :disabled="loading"
+          @click="$emit('refresh')"
+        >
+          <span v-if="loading" class="btn-spinner" aria-hidden="true" />
+          {{ loading ? '扫描中…' : '重新扫描' }}
         </button>
       </div>
 
@@ -100,9 +107,11 @@ async function handleDelete(model: BaseModel) {
                     v-if="props.isAdmin"
                     type="button"
                     class="btn btn-danger btn-sm"
+                    :class="{ 'is-loading': deletingName === m.name }"
                     :disabled="deletingName === m.name"
                     @click="handleDelete(m)"
                   >
+                    <span v-if="deletingName === m.name" class="btn-spinner" aria-hidden="true" />
                     {{ deletingName === m.name ? '删除中…' : '删除' }}
                   </button>
                 </div>

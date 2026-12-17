@@ -52,8 +52,15 @@ function memPercent(used: number, total: number): number {
       <span v-if="health?.activeJobId" class="badge badge-running mono">
         训练中 {{ health.activeJobId.slice(0, 8) }}
       </span>
-      <button type="button" class="btn btn-sm" :disabled="loading" @click="$emit('refresh')">
-        刷新状态
+      <button
+        type="button"
+        class="btn btn-sm"
+        :class="{ 'is-loading': loading }"
+        :disabled="loading"
+        @click="$emit('refresh')"
+      >
+        <span v-if="loading" class="btn-spinner" aria-hidden="true" />
+        {{ loading ? '刷新中…' : '刷新状态' }}
       </button>
     </div>
   </header>

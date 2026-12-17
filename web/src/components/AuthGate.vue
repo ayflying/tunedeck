@@ -98,7 +98,13 @@ async function onSubmit() {
 
         <div v-if="errorMsg" class="alert-err">{{ errorMsg }}</div>
 
-        <button class="btn btn-primary submit-btn" type="submit" :disabled="submitting">
+        <button
+          class="btn btn-primary submit-btn"
+          :class="{ 'is-loading': submitting }"
+          type="submit"
+          :disabled="submitting"
+        >
+          <span v-if="submitting" class="btn-spinner" aria-hidden="true" />
           {{ submitting ? '处理中…' : mode === 'login' ? '进入工作台' : '创建账号并登录' }}
         </button>
 

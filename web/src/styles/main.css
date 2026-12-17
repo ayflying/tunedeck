@@ -87,8 +87,38 @@ textarea {
 }
 
 .btn:disabled {
-  opacity: 0.52;
+  opacity: 0.58;
   cursor: not-allowed;
+}
+
+.btn.is-loading {
+  cursor: progress;
+}
+
+@keyframes td-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btn-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: td-spin 0.65s linear infinite;
+}
+
+.inline-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  padding: 6px 0;
 }
 
 .btn-primary {

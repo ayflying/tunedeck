@@ -102,8 +102,15 @@ onUnmounted(() => {
         </p>
       </div>
       <div class="header-actions">
-        <button type="button" class="btn btn-sm" :disabled="loading" @click="fetchDashboard">
-          立即刷新
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'is-loading': loading }"
+          :disabled="loading"
+          @click="fetchDashboard"
+        >
+          <span v-if="loading" class="btn-spinner" aria-hidden="true" />
+          {{ loading ? '刷新中…' : '立即刷新' }}
         </button>
         <button type="button" class="btn btn-sm" @click="$emit('goDatasets')">上传数据集</button>
         <button type="button" class="btn btn-primary btn-sm" @click="$emit('goWorkbench')">

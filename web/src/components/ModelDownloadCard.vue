@@ -298,8 +298,10 @@ onUnmounted(() => {
           <button
             type="submit"
             class="btn btn-primary submit-btn"
+            :class="{ 'is-loading': submitting }"
             :disabled="submitting || hasActiveTask"
           >
+            <span v-if="submitting" class="btn-spinner" aria-hidden="true" />
             {{ submitting ? '正在启动…' : hasActiveTask ? '已有任务拉取中' : '开始后台拉取' }}
           </button>
         </div>
@@ -375,9 +377,11 @@ onUnmounted(() => {
               v-if="props.isAdmin && (task.status === 'downloading' || task.status === 'queued')"
               type="button"
               class="btn btn-danger btn-sm"
+              :class="{ 'is-loading': cancellingId === task.id }"
               :disabled="cancellingId === task.id"
               @click="handleCancel(task)"
             >
+              <span v-if="cancellingId === task.id" class="btn-spinner" aria-hidden="true" />
               {{ cancellingId === task.id ? '取消中…' : '取消' }}
             </button>
           </div>

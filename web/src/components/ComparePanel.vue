@@ -319,15 +319,24 @@ onUnmounted(() => {
           </span>
           <span v-else class="badge badge-neutral">显存未加载</span>
 
-          <button type="button" class="btn btn-sm" :disabled="loadingStatus || running" @click="loadCompareStatus">
-            刷新状态
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'is-loading': loadingStatus }"
+            :disabled="loadingStatus || running"
+            @click="loadCompareStatus"
+          >
+            <span v-if="loadingStatus" class="btn-spinner" aria-hidden="true" />
+            {{ loadingStatus ? '刷新中…' : '刷新状态' }}
           </button>
           <button
             type="button"
             class="btn btn-danger btn-sm"
+            :class="{ 'is-loading': unloading }"
             :disabled="!status?.loaded || status?.busy || running || unloading"
             @click="handleUnload"
           >
+            <span v-if="unloading" class="btn-spinner" aria-hidden="true" />
             {{ unloading ? '释放中…' : '释放显存' }}
           </button>
         </div>
@@ -633,9 +642,11 @@ onUnmounted(() => {
           <button
             type="button"
             class="btn btn-primary"
+            :class="{ 'is-loading': running }"
             :disabled="running || trainingActive || !prompt.trim()"
             @click="handleSend"
           >
+            <span v-if="running" class="btn-spinner" aria-hidden="true" />
             {{ running ? `生成中 (${elapsedSec}s)…` : turns.length === 0 ? '发送首轮对比' : '继续对话对比' }}
           </button>
         </div>

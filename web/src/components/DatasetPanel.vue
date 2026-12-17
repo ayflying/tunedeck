@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { datasetApi } from '@/api/endpoints'
 import { formatBytes, formatTime } from '@/api/http'
 import AiConfigCard from '@/components/AiConfigCard.vue'
+import AppModal from '@/components/AppModal.vue'
 import SmartImportPanel from '@/components/SmartImportPanel.vue'
 import type { Dataset } from '@/types/api'
 
@@ -21,6 +22,7 @@ const uploading = ref(false)
 const importing = ref(false)
 const merging = ref(false)
 const exportingId = ref('')
+const deletingId = ref('')
 const showDirectUpload = ref(false)
 const message = ref('')
 const errorMsg = ref('')
@@ -164,12 +166,15 @@ async function handleImportSample() {
 async function handleDelete(ds: Dataset) {
   if (!window.confirm(`确认删除数据集「${ds.name}」吗？磁盘文件会一并删除。`)) return
   errorMsg.value = ''
+  deletingId.value = ds.id
   try {
     await datasetApi.remove(ds.id)
     if (previewDataset.value?.id === ds.id) previewDataset.value = null
     emit('changed')
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '删除失败'
+  } finally {
+    deletingId.value = ''
   }
 }
 
@@ -205,7 +210,14 @@ function formatStageHint(format: string): string {
           <button type="button" class="btn btn-sm" @click="showDirectUpload = !showDirectUpload">
             {{ showDirectUpload ? '收起直传 JSONL' : '直接上传标准 JSONL' }}
           </button>
-          <button type="button" class="btn btn-sm" :disabled="importing" @click="handleImportSample">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'is-loading': importing }"
+            :disabled="importing"
+            @click="handleImportSample"
+          >
+            <span v-if="importing" class="btn-spinner" aria-hidden="true" />
             {{ importing ? '导入中…' : '一键导入内置示例' }}
           </button>
         </div>
@@ -227,7 +239,13 @@ function formatStageHint(format: string): string {
           />
         </div>
         <div class="col-action">
-          <button type="submit" class="btn btn-primary" :disabled="!selectedFile || uploading">
+          <button
+            type="submit"
+            class="btn btn-primary"
+            :class="{ 'is-loading': uploading }"
+            :disabled="!selectedFile || uploading"
+          >
+            <span v-if="uploading" class="btn-spinner" aria-hidden="true" />
             {{ uploading ? '校验上传中…' : '上传并校验' }}
           </button>
         </div>
@@ -258,9 +276,11 @@ function formatStageHint(format: string): string {
           <button
             type="button"
             class="btn btn-primary btn-sm"
+            :class="{ 'is-loading': merging }"
             :disabled="selectedIds.length < 2 || merging"
             @click="handleMerge"
           >
+            <span v-if="merging" class="btn-spinner" aria-hidden="true" />
             {{ merging ? '合并中…' : `合并所选（${selectedIds.length}）` }}
           </button>
           <button type="button" class="btn btn-sm" :disabled="merging" @click="clearSelection">
@@ -325,13 +345,22 @@ function formatStageHint(format: string): string {
                   <button
                     type="button"
                     class="btn btn-sm"
+                    :class="{ 'is-loading': exportingId === ds.id }"
                     :disabled="exportingId === ds.id"
                     @click="handleExport(ds)"
                   >
+                    <span v-if="exportingId === ds.id" class="btn-spinner" aria-hidden="true" />
                     {{ exportingId === ds.id ? '导出中…' : '导出' }}
                   </button>
-                  <button type="button" class="btn btn-danger btn-sm" @click="handleDelete(ds)">
-                    删除
+                  <button
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    :class="{ 'is-loading': deletingId === ds.id }"
+                    :disabled="deletingId === ds.id"
+                    @click="handleDelete(ds)"
+                  >
+                    <span v-if="deletingId === ds.id" class="btn-spinner" aria-hidden="true" />
+                    {{ deletingId === ds.id ? '删除中…' : '删除' }}
                   </button>
                 </div>
               </td>
@@ -341,13 +370,43 @@ function formatStageHint(format: string): string {
       </div>
     </section>
 
-    <section v-if="previewDataset" class="panel section-box">
-      <div class="section-head">
-        <h2>样本预览：{{ previewDataset.name }}（前 3 条）</h2>
-        <button type="button" class="btn btn-sm" @click="previewDataset = null">关闭</button>
-      </div>
-      <pre class="preview-code mono">{{ JSON.stringify(parsePreview(previewDataset.previewJson), null, 2) }}</pre>
-    </section>
+    <AppModal
+      :open="Boolean(previewDataset)"
+      :title="previewDataset ? `样本预览：${previewDataset.name}（前 3 条）` : ''"
+      :subtitle="
+        previewDataset
+          ? `${previewDataset.filename} · ${previewDataset.sampleCount} 条 · ${formatBytes(previewDataset.sizeBytes)}`
+          : ''
+      "
+      @close="previewDataset = null"
+    >
+      <template v-if="previewDataset" #title-extra>
+        <span
+          class="badge"
+          :class="previewDataset.format === 'text' ? 'badge-running' : 'badge-succeeded'"
+        >
+          {{ formatStageHint(previewDataset.format) }}
+        </span>
+        <span class="badge badge-neutral mono">{{ previewDataset.format }}</span>
+      </template>
+
+      <template v-if="previewDataset" #actions>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'is-loading': exportingId === previewDataset.id }"
+          :disabled="exportingId === previewDataset.id"
+          @click="handleExport(previewDataset)"
+        >
+          <span v-if="exportingId === previewDataset.id" class="btn-spinner" aria-hidden="true" />
+          {{ exportingId === previewDataset.id ? '导出中…' : '导出 JSONL' }}
+        </button>
+      </template>
+
+      <pre v-if="previewDataset" class="preview-code mono">{{
+        JSON.stringify(parsePreview(previewDataset.previewJson), null, 2)
+      }}</pre>
+    </AppModal>
   </div>
 </template>
 
@@ -416,7 +475,14 @@ function formatStageHint(format: string): string {
 
 .row-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.row-actions .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .merge-bar {
@@ -478,8 +544,10 @@ function formatStageHint(format: string): string {
   background: var(--bg-console);
   color: var(--ink-console);
   font-size: 12.5px;
-  overflow-x: auto;
-  max-height: 360px;
+  overflow: auto;
+  max-height: 62vh;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 @media (max-width: 760px) {

@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { exportApi } from '@/api/endpoints'
 import { formatBytes, formatTime } from '@/api/http'
+import AppModal from '@/components/AppModal.vue'
 import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
 import type {
   ArtifactFile,
@@ -59,6 +60,10 @@ const logOffset = ref(0)
 const loadingList = ref(false)
 const submitting = ref(false)
 const loadingDetail = ref(false)
+const stoppingId = ref('')
+const deletingId = ref('')
+const downloadingPath = ref('')
+const detailErrorMsg = ref('')
 const errorMsg = ref('')
 const copiedCmd = ref(false)
 
@@ -159,7 +164,7 @@ async function handleCreate() {
 async function inspectExport(exp: ModelExport) {
   activeExport.value = exp
   loadingDetail.value = true
-  errorMsg.value = ''
+  detailErrorMsg.value = ''
   logContent.value = ''
   logOffset.value = 0
   try {
@@ -171,7 +176,7 @@ async function inspectExport(exp: ModelExport) {
     logContent.value = logRes.content
     logOffset.value = logRes.nextOffset
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '加载导出产物与日志失败'
+    detailErrorMsg.value = err instanceof Error ? err.message : '加载导出产物与日志失败'
   } finally {
     loadingDetail.value = false
   }
@@ -196,11 +201,14 @@ async function pollActiveDetail() {
 
 async function handleStop(exp: ModelExport) {
   errorMsg.value = ''
+  stoppingId.value = exp.id
   try {
     await exportApi.stop(exp.id)
     await loadExports()
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '停止融合导出任务失败'
+  } finally {
+    stoppingId.value = ''
   }
 }
 
@@ -209,6 +217,7 @@ async function handleDelete(exp: ModelExport) {
     return
   }
   errorMsg.value = ''
+  deletingId.value = exp.id
   try {
     await exportApi.remove(exp.id)
     if (activeExport.value?.id === exp.id) {
@@ -219,15 +228,21 @@ async function handleDelete(exp: ModelExport) {
     await loadExports()
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '删除融合导出任务失败'
+  } finally {
+    deletingId.value = ''
   }
 }
 
 async function handleDownload(file: ArtifactFile) {
   if (!activeExport.value) return
+  detailErrorMsg.value = ''
+  downloadingPath.value = file.relPath
   try {
     await exportApi.downloadArtifact(activeExport.value.id, file.relPath, file.name)
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '下载导出文件失败'
+    detailErrorMsg.value = err instanceof Error ? err.message : '下载导出文件失败'
+  } finally {
+    downloadingPath.value = ''
   }
 }
 
@@ -432,9 +447,11 @@ onUnmounted(() => {
           <button
             type="button"
             class="btn btn-primary"
+            :class="{ 'is-loading': submitting }"
             :disabled="submitting || selectedIds.length === 0 || hasRunningExport"
             @click="handleCreate"
           >
+            <span v-if="submitting" class="btn-spinner" aria-hidden="true" />
             {{ submitting ? '提交中…' : hasRunningExport ? '已有融合任务运行中…' : '开始融合导出' }}
           </button>
         </div>
@@ -448,7 +465,16 @@ onUnmounted(() => {
           <h2>我的融合导出记录（{{ exportsList.length }}）</h2>
           <p class="desc">严格按账号隔离；导出完成后可直接下载 GGUF/Modelfile，或按指引一键导入 Ollama。</p>
         </div>
-        <button type="button" class="btn btn-sm" :disabled="loadingList" @click="loadExports">刷新列表</button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'is-loading': loadingList }"
+          :disabled="loadingList"
+          @click="loadExports"
+        >
+          <span v-if="loadingList" class="btn-spinner" aria-hidden="true" />
+          {{ loadingList ? '刷新中…' : '刷新列表' }}
+        </button>
       </div>
 
       <div v-if="exportsList.length === 0" class="empty-box">
@@ -506,17 +532,23 @@ onUnmounted(() => {
                     v-if="exp.status === 'running' || exp.status === 'queued'"
                     type="button"
                     class="btn btn-danger btn-sm"
+                    :class="{ 'is-loading': stoppingId === exp.id }"
+                    :disabled="stoppingId === exp.id"
                     @click="handleStop(exp)"
                   >
-                    停止
+                    <span v-if="stoppingId === exp.id" class="btn-spinner" aria-hidden="true" />
+                    {{ stoppingId === exp.id ? '停止中…' : '停止' }}
                   </button>
                   <button
                     v-else
                     type="button"
                     class="btn btn-danger btn-sm"
+                    :class="{ 'is-loading': deletingId === exp.id }"
+                    :disabled="deletingId === exp.id"
                     @click="handleDelete(exp)"
                   >
-                    删除
+                    <span v-if="deletingId === exp.id" class="btn-spinner" aria-hidden="true" />
+                    {{ deletingId === exp.id ? '删除中…' : '删除' }}
                   </button>
                 </div>
               </td>
@@ -526,22 +558,40 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 导出产物、Ollama 导入命令与实时日志详情 -->
-    <section v-if="activeExport" class="panel section-box">
-      <div class="section-head">
-        <div>
-          <h2>导出详情：{{ activeExport.name }}</h2>
-          <p class="desc mono">容器输出目录：/output/{{ activeExport.outputRelDir }}</p>
-        </div>
-        <button type="button" class="btn btn-sm" @click="activeExport = null">关闭详情</button>
-      </div>
+    <!-- 导出产物、Ollama 导入命令与实时日志详情（统一模态弹框） -->
+    <AppModal
+      :open="Boolean(activeExport)"
+      :title="activeExport ? `导出详情：${activeExport.name}` : ''"
+      :subtitle="activeExport ? `容器输出目录：/output/${activeExport.outputRelDir}` : ''"
+      @close="activeExport = null"
+    >
+      <template v-if="activeExport" #title-extra>
+        <span class="badge" :class="jobStatusClass(activeExport.status)">
+          {{ jobStatusLabel(activeExport.status) }}
+        </span>
+      </template>
 
-      <div v-if="activeExport.errorMessage" class="alert-err" style="margin-bottom: 14px">
+      <template v-if="activeExport" #actions>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'is-loading': loadingDetail }"
+          :disabled="loadingDetail"
+          @click="inspectExport(activeExport)"
+        >
+          <span v-if="loadingDetail" class="btn-spinner" aria-hidden="true" />
+          {{ loadingDetail ? '刷新中…' : '刷新' }}
+        </button>
+      </template>
+
+      <div v-if="detailErrorMsg" class="alert-err" style="margin-bottom: 12px">{{ detailErrorMsg }}</div>
+
+      <div v-if="activeExport?.errorMessage" class="alert-err" style="margin-bottom: 14px">
         {{ activeExport.errorMessage }}
       </div>
 
       <div
-        v-if="activeExport.status === 'succeeded' && activeExport.exportFormat === 'gguf'"
+        v-if="activeExport && activeExport.status === 'succeeded' && activeExport.exportFormat === 'gguf'"
         class="ollama-card"
       >
         <div class="ollama-head">
@@ -553,7 +603,10 @@ onUnmounted(() => {
         <pre class="ollama-cmd mono">{{ buildOllamaCmd(activeExport) }}</pre>
       </div>
 
-      <div v-if="loadingDetail" class="desc">加载产物与日志中…</div>
+      <div v-if="loadingDetail" class="inline-loading">
+        <span class="btn-spinner" aria-hidden="true" />
+        <span>加载产物与日志中…</span>
+      </div>
 
       <template v-else>
         <h3 class="sub-title">导出文件（{{ artifacts.length }}）</h3>
@@ -563,7 +616,16 @@ onUnmounted(() => {
             <span class="mono">{{ file.relPath }}</span>
             <div class="row-actions">
               <span class="mono sub">{{ formatBytes(file.sizeBytes) }}</span>
-              <button type="button" class="btn btn-sm" @click="handleDownload(file)">下载</button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="{ 'is-loading': downloadingPath === file.relPath }"
+                :disabled="downloadingPath === file.relPath"
+                @click="handleDownload(file)"
+              >
+                <span v-if="downloadingPath === file.relPath" class="btn-spinner" aria-hidden="true" />
+                {{ downloadingPath === file.relPath ? '下载中…' : '下载' }}
+              </button>
             </div>
           </div>
         </div>
@@ -571,7 +633,7 @@ onUnmounted(() => {
         <h3 class="sub-title" style="margin-top: 16px">融合与量化日志</h3>
         <pre class="log-box mono">{{ logContent || '暂无日志输出' }}</pre>
       </template>
-    </section>
+    </AppModal>
   </div>
 </template>
 

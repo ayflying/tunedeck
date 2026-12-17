@@ -332,30 +332,40 @@ async function handleStartConvert() {
   }
 }
 
+// 记录单个队列任务的进行中动作（格式：`cancel:${id}` / `resume:${id}` / `delete:${id}`），用于按钮加载态与防重复点击。
+const busyTaskAction = ref('')
+
 async function handleCancelTask(taskId: string) {
   errorMsg.value = ''
+  busyTaskAction.value = `cancel:${taskId}`
   try {
     await ingestApi.cancelTask(taskId)
     await fetchTasks()
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '取消任务失败'
+  } finally {
+    busyTaskAction.value = ''
   }
 }
 
 async function handleResumeTask(taskId: string) {
   errorMsg.value = ''
+  busyTaskAction.value = `resume:${taskId}`
   try {
     await ingestApi.resumeTask(taskId)
     activeIdsBefore.add(taskId)
     await fetchTasks()
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '断点续跑失败'
+  } finally {
+    busyTaskAction.value = ''
   }
 }
 
 async function handleDeleteTask(task: IngestTask) {
   if (!window.confirm(`确认删除转换任务「${task.name}」及其切片断点缓存吗？`)) return
   errorMsg.value = ''
+  busyTaskAction.value = `delete:${task.id}`
   try {
     await ingestApi.deleteTask(task.id)
     // 手动删除排队任务不属于“入库完成”，从活跃追踪集合移出避免误触发刷新。
@@ -364,6 +374,8 @@ async function handleDeleteTask(task: IngestTask) {
     await fetchTasks()
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '删除任务失败'
+  } finally {
+    busyTaskAction.value = ''
   }
 }
 
@@ -690,7 +702,13 @@ onUnmounted(() => {
           >
             取消上传
           </button>
-          <button type="submit" class="btn btn-primary" :disabled="analyzing">
+          <button
+            type="submit"
+            class="btn btn-primary"
+            :class="{ 'is-loading': analyzing }"
+            :disabled="analyzing"
+          >
+            <span v-if="analyzing" class="btn-spinner" aria-hidden="true" />
             {{
               analyzing
                 ? analyzeStageText
@@ -895,7 +913,14 @@ onUnmounted(() => {
           class="input"
           placeholder="想调整生成风格？改一句说明再点重新试转预览"
         />
-        <button type="button" class="btn btn-sm" :disabled="previewing" @click="handleRePreview()">
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'is-loading': previewing }"
+          :disabled="previewing"
+          @click="handleRePreview()"
+        >
+          <span v-if="previewing" class="btn-spinner" aria-hidden="true" />
           {{ previewing ? '试转中…' : '重新试转 3 条预览' }}
         </button>
       </div>
@@ -928,9 +953,11 @@ onUnmounted(() => {
         <button
           type="button"
           class="btn btn-primary"
+          :class="{ 'is-loading': converting }"
           :disabled="converting || previewing"
           @click="handleStartConvert"
         >
+          <span v-if="converting" class="btn-spinner" aria-hidden="true" />
           {{
             converting
               ? '正在启动…'
@@ -984,25 +1011,40 @@ onUnmounted(() => {
               v-if="t.status === 'failed' || t.status === 'cancelled'"
               type="button"
               class="btn btn-primary btn-sm"
+              :class="{ 'is-loading': busyTaskAction === `resume:${t.id}` }"
+              :disabled="busyTaskAction === `resume:${t.id}`"
               @click="handleResumeTask(t.id)"
             >
-              断点续跑
+              <span v-if="busyTaskAction === `resume:${t.id}`" class="btn-spinner" aria-hidden="true" />
+              {{ busyTaskAction === `resume:${t.id}` ? '续跑中…' : '断点续跑' }}
             </button>
             <button
               v-if="t.status === 'running' || t.status === 'queued'"
               type="button"
               class="btn btn-danger btn-sm"
+              :class="{ 'is-loading': busyTaskAction === `cancel:${t.id}` }"
+              :disabled="busyTaskAction === `cancel:${t.id}`"
               @click="handleCancelTask(t.id)"
             >
-              {{ t.status === 'queued' ? '取消排队' : '取消' }}
+              <span v-if="busyTaskAction === `cancel:${t.id}`" class="btn-spinner" aria-hidden="true" />
+              {{
+                busyTaskAction === `cancel:${t.id}`
+                  ? '处理中…'
+                  : t.status === 'queued'
+                    ? '取消排队'
+                    : '取消'
+              }}
             </button>
             <button
               v-if="t.status !== 'running'"
               type="button"
               class="btn btn-danger btn-sm"
+              :class="{ 'is-loading': busyTaskAction === `delete:${t.id}` }"
+              :disabled="busyTaskAction === `delete:${t.id}`"
               @click="handleDeleteTask(t)"
             >
-              删除
+              <span v-if="busyTaskAction === `delete:${t.id}`" class="btn-spinner" aria-hidden="true" />
+              {{ busyTaskAction === `delete:${t.id}` ? '删除中…' : '删除' }}
             </button>
           </div>
         </div>

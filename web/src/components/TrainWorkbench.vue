@@ -476,6 +476,7 @@ onUnmounted(stopPolling)
         <button
           type="submit"
           class="btn btn-primary launch-btn"
+          :class="{ 'is-loading': submitting }"
           :disabled="
             submitting ||
             readyModels.length === 0 ||
@@ -483,6 +484,7 @@ onUnmounted(stopPolling)
             form.datasetIds.length === 0
           "
         >
+          <span v-if="submitting" class="btn-spinner" aria-hidden="true" />
           {{ submitting ? '正在加入训练队列…' : '开始微调 / 加入排队' }}
         </button>
       </form>
@@ -511,9 +513,11 @@ onUnmounted(stopPolling)
             v-if="watchedJob && (watchedJob.status === 'running' || watchedJob.status === 'queued')"
             type="button"
             class="btn btn-danger btn-sm"
+            :class="{ 'is-loading': stopping }"
             :disabled="stopping"
             @click="handleStopWatched"
           >
+            <span v-if="stopping" class="btn-spinner" aria-hidden="true" />
             {{ stopping ? '停止中…' : watchedJob.status === 'queued' ? '取消排队' : '停止训练' }}
           </button>
         </div>
