@@ -11,7 +11,8 @@ import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
 import type { DashboardData } from '@/types/api'
 
 defineEmits<{
-  goWorkbench: []
+  createJob: []
+  openLogs: [jobId?: string]
   goDatasets: []
   goJobs: []
 }>()
@@ -113,7 +114,7 @@ onUnmounted(() => {
           {{ loading ? '刷新中…' : '立即刷新' }}
         </button>
         <button type="button" class="btn btn-sm" @click="$emit('goDatasets')">上传数据集</button>
-        <button type="button" class="btn btn-primary btn-sm" @click="$emit('goWorkbench')">
+        <button type="button" class="btn btn-primary btn-sm" @click="$emit('createJob')">
           发起新训练
         </button>
       </div>
@@ -244,7 +245,7 @@ onUnmounted(() => {
       <LossChartCard
         :points="featured ? data?.lossCurve || [] : []"
         :featured-job="featured"
-        @go-workbench="$emit('goWorkbench')"
+        @go-workbench="$emit('createJob')"
       />
       <ThroughputChartCard :points="featured ? data?.lossCurve || [] : []" />
     </div>
@@ -257,9 +258,11 @@ onUnmounted(() => {
         <div class="feed-head">
           <div>
             <h3>实时训练日志动态</h3>
-            <p class="sub">展示当前运行中任务最近 16 行输出，点击右上角进入完整日志监视台</p>
+            <p class="sub">展示当前运行中任务最近 16 行输出，点击右上角进入完整产物与日志弹窗</p>
           </div>
-          <button type="button" class="btn btn-sm" @click="$emit('goWorkbench')">打开完整终端</button>
+          <button type="button" class="btn btn-sm" @click="$emit('openLogs', featured?.id)">
+            查看完整日志
+          </button>
         </div>
         <pre class="feed-pre mono">{{
           featured && data?.logTail && data.logTail.length > 0

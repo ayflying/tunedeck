@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { datasetApi, jobApi, systemApi } from '@/api/endpoints'
 import AuthGate from '@/components/AuthGate.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
@@ -8,15 +8,25 @@ import DashboardPanel from '@/components/DashboardPanel.vue'
 import DatasetPanel from '@/components/DatasetPanel.vue'
 import ExportPanel from '@/components/ExportPanel.vue'
 import GpuStatusBar from '@/components/GpuStatusBar.vue'
+import JobFormView from '@/components/JobFormView.vue'
 import JobListPanel from '@/components/JobListPanel.vue'
 import ModelListPanel from '@/components/ModelListPanel.vue'
-import TrainWorkbench from '@/components/TrainWorkbench.vue'
 import { useRouteNav, type TabKey } from '@/composables/useRouteNav'
 import { useAuthStore } from '@/stores/auth'
 import type { BaseModel, Dataset, TrainHyperparams, TrainerHealth, TrainJob } from '@/types/api'
 
 const auth = useAuthStore()
-const { activeTab, queryModel, queryJob, navigate, syncForAuth, tabToPath } = useRouteNav()
+const {
+  activeTab,
+  queryModel,
+  queryJob,
+  queryAction,
+  queryEdit,
+  queryInspect,
+  navigate,
+  syncForAuth,
+  tabToPath,
+} = useRouteNav()
 
 const trainerHealth = ref<TrainerHealth | null>(null)
 const defaultHyperparams = ref<TrainHyperparams | null>(null)
@@ -98,9 +108,53 @@ async function loadAll() {
   await Promise.all([loadStatus(), loadModels(), loadDatasets(), loadJobs()])
 }
 
+const editingJob = computed(() => {
+  if (!queryEdit.value) return null
+  return jobs.value.find((j) => j.id === queryEdit.value && j.status === 'queued') ?? null
+})
+
+const showJobForm = computed(
+  () => activeTab.value === 'jobs' && (queryAction.value === 'new' || Boolean(editingJob.value)),
+)
+
+function openCreateJob(modelName = '') {
+  preselectedModel.value = modelName
+  const query: Record<string, string> = { action: 'new' }
+  if (modelName) query.model = modelName
+  navigate('jobs', { query })
+  void loadDatasets()
+  void loadModels()
+}
+
+function openEditJob(job: TrainJob) {
+  if (job.status !== 'queued') return
+  navigate('jobs', { query: { edit: job.id } })
+  void loadDatasets()
+  void loadModels()
+}
+
+function openJobLogs(jobId?: string) {
+  if (jobId) {
+    navigate('jobs', { query: { inspect: jobId } })
+  } else {
+    navigate('jobs')
+  }
+  void loadJobs()
+}
+
+function returnToJobList() {
+  preselectedModel.value = ''
+  navigate('jobs')
+}
+
+async function handleJobFormSaved() {
+  preselectedModel.value = ''
+  navigate('jobs')
+  await Promise.all([loadJobs(), loadStatus()])
+}
+
 function handleSelectModelForTrain(model: BaseModel) {
-  preselectedModel.value = model.name
-  navigate('workbench', { query: { model: model.name } })
+  openCreateJob(model.name)
 }
 
 function handleCompareJob(jobId: string) {
@@ -211,14 +265,6 @@ onUnmounted(() => {
           仪表盘
         </a>
         <a
-          :href="tabToPath('workbench')"
-          class="nav-item"
-          :class="{ active: activeTab === 'workbench' }"
-          @click="onNavClick($event, 'workbench')"
-        >
-          训练工作台
-        </a>
-        <a
           :href="tabToPath('jobs')"
           class="nav-item"
           :class="{ active: activeTab === 'jobs' }"
@@ -287,42 +333,48 @@ onUnmounted(() => {
       <main class="content-area">
         <DashboardPanel
           v-if="activeTab === 'dashboard'"
-          @go-workbench="navigate('workbench')"
+          @create-job="openCreateJob()"
+          @open-logs="openJobLogs"
           @go-datasets="navigate('datasets'); loadDatasets()"
           @go-jobs="navigate('jobs'); loadJobs()"
         />
-        <TrainWorkbench
-          v-else-if="activeTab === 'workbench'"
+        <JobFormView
+          v-else-if="showJobForm"
           :models="models"
           :datasets="datasets"
           :jobs="jobs"
+          :edit-job="editingJob"
           :preselected-model="preselectedModel"
           :default-hyperparams="defaultHyperparams"
-          @job-created="loadJobs(); loadStatus()"
-          @jobs-changed="loadJobs(); loadStatus()"
+          @saved="handleJobFormSaved"
+          @cancel="returnToJobList"
           @go-datasets="navigate('datasets'); loadDatasets()"
         />
         <JobListPanel
           v-else-if="activeTab === 'jobs'"
           :jobs="jobs"
           :loading="loadingJobs"
+          :inspect-job-id="queryInspect"
           @changed="loadJobs(); loadStatus()"
+          @create-job="openCreateJob()"
+          @edit-job="openEditJob"
           @compare-job="handleCompareJob"
           @export-job="handleExportJob"
+          @clear-inspect="navigate('jobs', { replace: true })"
         />
         <ComparePanel
           v-else-if="activeTab === 'compare'"
           :jobs="jobs"
           :preselected-job-id="preselectedCompareJob"
           :trainer-health="trainerHealth"
-          @go-workbench="navigate('workbench')"
+          @go-workbench="openCreateJob()"
           @select-job="handleCompareJobSelect"
         />
         <ExportPanel
           v-else-if="activeTab === 'exports'"
           :jobs="jobs"
           :preselected-job-id="preselectedExportJob"
-          @go-workbench="navigate('workbench')"
+          @go-workbench="openCreateJob()"
         />
         <DatasetPanel
           v-else-if="activeTab === 'datasets'"

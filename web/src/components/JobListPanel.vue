@@ -1,20 +1,24 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { jobApi } from '@/api/endpoints'
 import { formatBytes, formatTime } from '@/api/http'
 import JobDetailModal from '@/components/JobDetailModal.vue'
 import { jobStatusClass, jobStatusLabel } from '@/utils/jobStatus'
 import type { ArtifactFile, TrainJob } from '@/types/api'
 
-defineProps<{
+const props = defineProps<{
   jobs: TrainJob[]
   loading?: boolean
+  inspectJobId?: string
 }>()
 
 const emit = defineEmits<{
   changed: []
+  createJob: []
+  editJob: [job: TrainJob]
   compareJob: [jobId: string]
   exportJob: [jobId: string]
+  clearInspect: []
 }>()
 
 const activeJob = ref<TrainJob | null>(null)
@@ -50,7 +54,23 @@ async function inspectJob(job: TrainJob) {
 function closeDetail() {
   activeJob.value = null
   detailErrorMsg.value = ''
+  if (props.inspectJobId) {
+    emit('clearInspect')
+  }
 }
+
+watch(
+  () => [props.inspectJobId, props.jobs] as const,
+  ([targetId, list]) => {
+    if (!targetId) return
+    if (activeJob.value?.id === targetId) return
+    const found = list.find((j) => j.id === targetId)
+    if (found) {
+      void inspectJob(found)
+    }
+  },
+  { immediate: true },
+)
 
 function handleGoExportFromModal(jobId: string) {
   closeDetail()
@@ -138,25 +158,30 @@ async function handleExportArchive(job: TrainJob) {
         <div>
           <h2>我的训练任务与队列（{{ jobs.length }}）</h2>
           <p class="desc">
-            支持多任务持久化排队（重启不丢队列）；训练每 25 步自动存 Checkpoint，中断或重启后可点击「从断点继续」手动恢复。
+            支持多任务持久化排队（重启不丢队列）；排队中尚未开始的任务可随时修改配置；训练每 25 步自动存 Checkpoint，中断或重启后可点击「从断点继续」手动恢复。
           </p>
         </div>
-        <button
-          type="button"
-          class="btn btn-sm"
-          :class="{ 'is-loading': loading }"
-          :disabled="loading"
-          @click="$emit('changed')"
-        >
-          <span v-if="loading" class="btn-spinner" aria-hidden="true" />
-          {{ loading ? '刷新中…' : '刷新列表' }}
-        </button>
+        <div class="head-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'is-loading': loading }"
+            :disabled="loading"
+            @click="$emit('changed')"
+          >
+            <span v-if="loading" class="btn-spinner" aria-hidden="true" />
+            {{ loading ? '刷新中…' : '刷新列表' }}
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" @click="emit('createJob')">
+            + 新建训练任务
+          </button>
+        </div>
       </div>
 
       <div v-if="errorMsg" class="alert-err" style="margin-bottom: 12px">{{ errorMsg }}</div>
 
       <div v-if="jobs.length === 0" class="empty-box">
-        还没有训练任务记录，去「训练工作台」启动你的第一次微调吧。
+        还没有训练任务记录，点击右上角「+ 新建训练任务」启动你的第一次微调吧。
       </div>
 
       <div v-else class="table-wrap">
@@ -236,6 +261,14 @@ async function handleExportArchive(job: TrainJob) {
                     <span v-if="resumingJobId === job.id" class="btn-spinner" aria-hidden="true" />
                     {{ resumingJobId === job.id ? '恢复中…' : '从断点继续' }}
                   </button>
+                  <button
+                    v-if="job.status === 'queued'"
+                    type="button"
+                    class="btn btn-sm"
+                    @click="emit('editJob', job)"
+                  >
+                    修改配置
+                  </button>
                   <button type="button" class="btn btn-sm" @click="inspectJob(job)">产物与日志</button>
                   <button
                     v-if="job.status === 'running' || job.status === 'queued'"
@@ -312,6 +345,13 @@ async function handleExportArchive(job: TrainJob) {
 .section-head h2 {
   margin: 0;
   font-size: 16px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .desc {

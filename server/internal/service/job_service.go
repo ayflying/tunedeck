@@ -63,8 +63,22 @@ func NewJobService(
 	}
 }
 
-// CreateAndStart 校验用户权限与参数后创建任务记录，并通知内网 trainer 拉起 GPU 训练。
-func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in CreateJobInput) (*model.TrainJob, error) {
+type preparedJobSpec struct {
+	Name           string
+	ModelName      string
+	ModelPath      string
+	DatasetID      string
+	DatasetIDs     []string
+	DatasetName    string
+	Stage          string
+	FinetuningType string
+	Template       string
+	ResumeJobID    string
+	Hyperparams    model.TrainHyperparams
+}
+
+// prepareJobSpec 统一校验模型、数据集、阶段匹配、接续来源与超参数，供创建和修改排队任务共同复用。
+func (s *JobService) prepareJobSpec(ctx context.Context, userID int64, in CreateJobInput, excludeJobID string) (*preparedJobSpec, error) {
 	modelPath, ok := s.models.ResolveModelPath(in.ModelName)
 	if !ok {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选底座模型不存在或缺少 config.json")
@@ -96,6 +110,9 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 
 	resumeJobID := strings.TrimSpace(in.ResumeJobID)
 	if resumeJobID != "" {
+		if excludeJobID != "" && resumeJobID == excludeJobID {
+			return nil, gerror.NewCode(gcode.CodeInvalidParameter, "不能选择任务自身作为接续微调来源")
+		}
 		prevJob, prevErr := s.jobs.GetByIDForUser(ctx, resumeJobID, userID)
 		if prevErr != nil {
 			return nil, prevErr
@@ -120,12 +137,34 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		tmpl = guessTemplate(in.ModelName)
 	}
 
-	jobID := uuid.NewString()
 	jobName := strings.TrimSpace(in.Name)
 	if jobName == "" {
 		jobName = fmt.Sprintf("%s-%s", in.ModelName, time.Now().Format("0102-1504"))
 	}
 
+	return &preparedJobSpec{
+		Name:           jobName,
+		ModelName:      in.ModelName,
+		ModelPath:      modelPath,
+		DatasetID:      datasets[0].ID,
+		DatasetIDs:     datasetIDs,
+		DatasetName:    formatJobDatasetName(datasets),
+		Stage:          stage,
+		FinetuningType: ftType,
+		Template:       tmpl,
+		ResumeJobID:    resumeJobID,
+		Hyperparams:    hp,
+	}, nil
+}
+
+// CreateAndStart 校验用户权限与参数后创建任务记录，并通知内网 trainer 拉起 GPU 训练。
+func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in CreateJobInput) (*model.TrainJob, error) {
+	spec, err := s.prepareJobSpec(ctx, userID, in, "")
+	if err != nil {
+		return nil, err
+	}
+
+	jobID := uuid.NewString()
 	outputRelDir := filepath.ToSlash(filepath.Join("users", fmt.Sprintf("%d", userID), "jobs", jobID))
 	logRelPath := filepath.ToSlash(filepath.Join(outputRelDir, "train.log"))
 
@@ -141,17 +180,17 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 	job, err := s.jobs.Create(ctx, &model.TrainJob{
 		ID:             jobID,
 		UserID:         userID,
-		Name:           jobName,
-		ModelName:      in.ModelName,
-		ModelPath:      modelPath,
-		DatasetID:      datasets[0].ID,
-		DatasetIDs:     datasetIDs,
-		DatasetName:    formatJobDatasetName(datasets),
-		Stage:          stage,
-		FinetuningType: ftType,
-		Template:       tmpl,
-		ResumeJobID:    resumeJobID,
-		Hyperparams:    hp,
+		Name:           spec.Name,
+		ModelName:      spec.ModelName,
+		ModelPath:      spec.ModelPath,
+		DatasetID:      spec.DatasetID,
+		DatasetIDs:     spec.DatasetIDs,
+		DatasetName:    spec.DatasetName,
+		Stage:          spec.Stage,
+		FinetuningType: spec.FinetuningType,
+		Template:       spec.Template,
+		ResumeJobID:    spec.ResumeJobID,
+		Hyperparams:    spec.Hyperparams,
 		Status:         consts.JobStatusQueued,
 		OutputRelDir:   outputRelDir,
 		LogRelPath:     logRelPath,
@@ -166,6 +205,55 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		return refreshed, nil
 	}
 	return job, nil
+}
+
+// UpdateQueuedForUser 在排队任务尚未开始执行前允许原位修改全部训练配置；与后台调度互斥防并发竞态。
+func (s *JobService) UpdateQueuedForUser(ctx context.Context, userID int64, jobID string, in CreateJobInput) (*model.TrainJob, error) {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+
+	existing, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权修改")
+	}
+	if existing.Status != consts.JobStatusQueued {
+		return nil, gerror.NewCode(gcode.CodeInvalidOperation, "仅排队中尚未开始的任务支持修改配置")
+	}
+
+	if strings.TrimSpace(in.Name) == "" {
+		in.Name = existing.Name
+	}
+	spec, err := s.prepareJobSpec(ctx, userID, in, jobID)
+	if err != nil {
+		return nil, err
+	}
+
+	updated, err := s.jobs.UpdateQueuedConfig(ctx, &model.TrainJob{
+		ID:             existing.ID,
+		UserID:         userID,
+		Name:           spec.Name,
+		ModelName:      spec.ModelName,
+		ModelPath:      spec.ModelPath,
+		DatasetID:      spec.DatasetID,
+		DatasetIDs:     spec.DatasetIDs,
+		DatasetName:    spec.DatasetName,
+		Stage:          spec.Stage,
+		FinetuningType: spec.FinetuningType,
+		Template:       spec.Template,
+		ResumeJobID:    spec.ResumeJobID,
+		Hyperparams:    spec.Hyperparams,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, gerror.NewCode(gcode.CodeInvalidOperation, "任务状态已变更，仅排队中尚未开始的任务支持修改配置")
+	}
+	s.fillOutputSize(updated)
+	return updated, nil
 }
 
 // ResumeForUser 将失败/中断/已取消的任务放回训练队列，并启用最新 Checkpoint 断点续训。

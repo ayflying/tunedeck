@@ -335,7 +335,7 @@ onUnmounted(() => {
 
       <div v-if="succeededJobs.length === 0" class="empty-box">
         <p style="margin: 0 0 12px">当前账号还没有已完成的微调任务，完成至少一次微调后即可在这里融合并导出独立模型。</p>
-        <button type="button" class="btn btn-primary btn-sm" @click="emit('goWorkbench')">前往训练工作台</button>
+        <button type="button" class="btn btn-primary btn-sm" @click="emit('goWorkbench')">新建训练任务</button>
       </div>
 
       <template v-else>

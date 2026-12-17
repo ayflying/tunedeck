@@ -281,6 +281,11 @@ export const jobApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  update: (id: string, payload: CreateJobPayload) =>
+    request<{ job: TrainJob }>(`/jobs/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   get: (id: string) => request<{ job: TrainJob }>(`/jobs/${id}`),
   stop: (id: string) => request<{ ok: boolean }>(`/jobs/${id}/stop`, { method: 'POST' }),
   resume: (id: string) => request<{ job: TrainJob }>(`/jobs/${id}/resume`, { method: 'POST' }),

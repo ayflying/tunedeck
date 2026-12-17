@@ -348,7 +348,7 @@ onUnmounted(() => {
 
       <div v-if="succeededJobs.length === 0" class="empty-box">
         <p style="margin: 0 0 12px">当前账号还没有已完成的微调任务，完成一次训练后即可在这里开启多轮效果对比。</p>
-        <button type="button" class="btn btn-primary btn-sm" @click="emit('goWorkbench')">前往训练工作台</button>
+        <button type="button" class="btn btn-primary btn-sm" @click="emit('goWorkbench')">新建训练任务</button>
       </div>
 
       <template v-else>

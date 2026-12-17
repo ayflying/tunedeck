@@ -27,6 +27,20 @@ type CreateJobReq struct {
 	Hyperparams    model.TrainHyperparams `json:"hyperparams"`
 }
 
+type UpdateJobReq struct {
+	g.Meta         `path:"/jobs/{id}" method:"put" tags:"训练任务" summary:"修改排队中训练任务的配置"`
+	ID             string                 `json:"id" in:"path" v:"required#缺少任务 ID"`
+	Name           string                 `json:"name" v:"max-length:128#任务名称最多 128 字"`
+	ModelName      string                 `json:"modelName" v:"required#请选择底座模型"`
+	DatasetID      string                 `json:"datasetId" dc:"单个训练数据集 ID（兼容旧客户端）"`
+	DatasetIDs     []string               `json:"datasetIds" dc:"多选联合训练数据集 ID 列表（同阶段可多选）"`
+	Stage          string                 `json:"stage" d:"sft"`
+	FinetuningType string                 `json:"finetuningType" d:"lora"`
+	Template       string                 `json:"template"`
+	ResumeJobID    string                 `json:"resumeJobId" dc:"可选，接续微调来源任务 ID（需已完成且同底座）"`
+	Hyperparams    model.TrainHyperparams `json:"hyperparams"`
+}
+
 type JobRes struct {
 	Job *model.TrainJob `json:"job"`
 }

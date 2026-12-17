@@ -118,7 +118,7 @@ const hoveredPoint = computed(() => {
     <div v-if="points.length === 0" class="empty-chart">
       <p>{{ featuredJob ? '当前任务暂无 Loss 曲线记录' : '当前暂无正在进行的训练任务' }}</p>
       <button type="button" class="btn btn-primary btn-sm" @click="$emit('goWorkbench')">
-        前往训练工作台
+        新建训练任务
       </button>
     </div>
 

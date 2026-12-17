@@ -176,6 +176,48 @@ func (s *JobStore) UpdateRuntime(ctx context.Context, id string, upd JobRuntimeU
 	return nil
 }
 
+// UpdateQueuedConfig 仅允许在任务仍处于 queued 状态时原位更新任务配置，避免与已开始运行的任务发生竞态。
+func (s *JobStore) UpdateQueuedConfig(ctx context.Context, job *model.TrainJob) (*model.TrainJob, error) {
+	hpBytes, err := json.Marshal(job.Hyperparams)
+	if err != nil {
+		return nil, gerror.Wrap(err, "序列化训练超参数失败")
+	}
+	dsIDs := job.DatasetIDs
+	if len(dsIDs) == 0 && job.DatasetID != "" {
+		dsIDs = []string{job.DatasetID}
+	}
+	dsIDsBytes, _ := json.Marshal(dsIDs)
+	if len(dsIDsBytes) == 0 {
+		dsIDsBytes = []byte("[]")
+	}
+	var datasetID any = job.DatasetID
+	if job.DatasetID == "" {
+		datasetID = nil
+	}
+	rec, err := g.DB().GetOne(
+		ctx,
+		`UPDATE td_train_jobs
+		 SET name = ?, model_name = ?, model_path = ?,
+		     dataset_id = ?, dataset_ids_json = ?, dataset_name = ?,
+		     stage = ?, finetuning_type = ?, template = ?,
+		     resume_job_id = ?, hyperparams_json = ?, updated_at = NOW()
+		 WHERE id = ? AND user_id = ? AND status = ?
+		 RETURNING `+jobSelectColumns,
+		job.Name, job.ModelName, job.ModelPath,
+		datasetID, string(dsIDsBytes), job.DatasetName,
+		job.Stage, job.FinetuningType, job.Template,
+		job.ResumeJobID, string(hpBytes),
+		job.ID, job.UserID, consts.JobStatusQueued,
+	)
+	if err != nil {
+		return nil, gerror.Wrap(err, "更新排队训练任务配置失败")
+	}
+	if rec.IsEmpty() {
+		return nil, nil
+	}
+	return decodeJob(rec)
+}
+
 // RequeueForResume 将中断/取消/失败的任务重新放回训练队列并开启断点续训标记。
 func (s *JobStore) RequeueForResume(ctx context.Context, id string, userID int64) (*model.TrainJob, error) {
 	rec, err := g.DB().GetOne(

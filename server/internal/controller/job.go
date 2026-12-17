@@ -55,6 +55,28 @@ func (c *JobController) Create(ctx context.Context, req *jobv1.CreateJobReq) (*j
 	return &jobv1.JobRes{Job: job}, nil
 }
 
+func (c *JobController) Update(ctx context.Context, req *jobv1.UpdateJobReq) (*jobv1.JobRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	job, err := c.jobSvc.UpdateQueuedForUser(ctx, user.ID, req.ID, service.CreateJobInput{
+		Name:           req.Name,
+		ModelName:      req.ModelName,
+		DatasetID:      req.DatasetID,
+		DatasetIDs:     req.DatasetIDs,
+		Stage:          req.Stage,
+		FinetuningType: req.FinetuningType,
+		Template:       req.Template,
+		ResumeJobID:    req.ResumeJobID,
+		Hyperparams:    req.Hyperparams,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &jobv1.JobRes{Job: job}, nil
+}
+
 func (c *JobController) Get(ctx context.Context, req *jobv1.GetJobReq) (*jobv1.JobRes, error) {
 	user, err := middleware.CurrentUser(ctx)
 	if err != nil {
