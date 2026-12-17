@@ -118,11 +118,11 @@ func (s *IngestStore) Create(ctx context.Context, task *IngestTaskRecord) (*Inge
 	return decodeIngestTask(rec)
 }
 
-// ListByUser 返回当前用户的全部资料转换任务（按创建时间倒序）。
+// ListByUser 返回当前用户的活跃/待处理/失败/取消资料转换任务（已入库任务自动移出队列，按创建时间倒序）。
 func (s *IngestStore) ListByUser(ctx context.Context, userID int64) ([]*IngestTaskRecord, error) {
 	rows, err := g.DB().GetAll(
 		ctx,
-		`SELECT `+ingestSelectColumns+` FROM td_ingest_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT 100`,
+		`SELECT `+ingestSelectColumns+` FROM td_ingest_tasks WHERE user_id = ? AND status <> 'succeeded' ORDER BY created_at DESC LIMIT 100`,
 		userID,
 	)
 	if err != nil {
@@ -213,4 +213,17 @@ func (s *IngestStore) DeleteForUser(ctx context.Context, id string, userID int64
 	}
 	affected, _ := res.RowsAffected()
 	return affected > 0, nil
+}
+
+// DeleteSucceeded 清理历史已入库（succeeded）的资料转换队列记录，保持队列精简。
+func (s *IngestStore) DeleteSucceeded(ctx context.Context) (int64, error) {
+	res, err := g.DB().Exec(
+		ctx,
+		`DELETE FROM td_ingest_tasks WHERE status = 'succeeded'`,
+	)
+	if err != nil {
+		return 0, gerror.Wrap(err, "清理已完成资料转换任务失败")
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
 }

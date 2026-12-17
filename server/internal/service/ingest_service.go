@@ -16,7 +16,12 @@ import (
 	"github.com/google/uuid"
 
 	"tunedeck/server/internal/config"
+	"tunedeck/server/internal/model"
 )
+
+type ingestDatasetSaver interface {
+	SaveNormalized(ctx context.Context, userID int64, name, filename, format string, normalized []byte, count int, preview []json.RawMessage) (*model.Dataset, error)
+}
 
 // AnalyzeIngestInput 表示一次智能资料分析的输入参数（支持文件/ZIP、Git 仓库、网页链接三类来源）。
 type AnalyzeIngestInput struct {
@@ -121,7 +126,7 @@ type ingestSession struct {
 // 所有分析会话与转换任务严格按 user_id 隔离，任务队列与切片断点持久化在 DB 与磁盘中以防重启丢失。
 type IngestService struct {
 	cfg      *config.AppConfig
-	datasets *DatasetService
+	datasets ingestDatasetSaver
 	ai       *AIService
 	repo     IngestTaskRepo
 	webCli   *http.Client
@@ -133,9 +138,13 @@ type IngestService struct {
 }
 
 func NewIngestService(cfg *config.AppConfig, datasets *DatasetService, ai *AIService, repo IngestTaskRepo) *IngestService {
+	var saver ingestDatasetSaver
+	if datasets != nil {
+		saver = datasets
+	}
 	return &IngestService{
 		cfg:           cfg,
-		datasets:      datasets,
+		datasets:      saver,
 		ai:            ai,
 		repo:          repo,
 		webCli:        &http.Client{Timeout: 30 * time.Second},

@@ -232,6 +232,8 @@ async function handleDeleteTask(task: IngestTask) {
   errorMsg.value = ''
   try {
     await ingestApi.deleteTask(task.id)
+    // 手动删除排队任务不属于“入库完成”，从活跃追踪集合移出避免误触发刷新。
+    activeIdsBefore.delete(task.id)
     if (expandedLogTaskId.value === task.id) expandedLogTaskId.value = ''
     await fetchTasks()
   } catch (err) {
@@ -243,10 +245,21 @@ async function fetchTasks() {
   try {
     const res = await ingestApi.listTasks()
     const list = res.tasks || []
+    const currentIds = new Set(list.map((t) => t.id))
     let newlySucceeded = false
-    for (const t of list) {
-      if (t.status === 'succeeded' && activeIdsBefore.has(t.id)) {
+    for (const id of activeIdsBefore) {
+      // 后端在任务入库完成后会自动从队列删除该记录，因此原活跃任务消失即代表已入库完成。
+      if (!currentIds.has(id)) {
         newlySucceeded = true
+        break
+      }
+    }
+    if (!newlySucceeded) {
+      for (const t of list) {
+        if (t.status === 'succeeded' && activeIdsBefore.has(t.id)) {
+          newlySucceeded = true
+          break
+        }
       }
     }
     activeIdsBefore.clear()
@@ -254,6 +267,9 @@ async function fetchTasks() {
       if (t.status === 'running' || t.status === 'queued') {
         activeIdsBefore.add(t.id)
       }
+    }
+    if (expandedLogTaskId.value && !currentIds.has(expandedLogTaskId.value)) {
+      expandedLogTaskId.value = ''
     }
     tasks.value = list
     if (newlySucceeded) {
@@ -679,7 +695,7 @@ onUnmounted(() => {
     <div v-if="tasks.length > 0" class="tasks-box">
       <div class="tasks-head">
         <h3>智能转换队列</h3>
-        <span class="hint">支持多任务排队与防重启自动断点续跑，完成后自动出现在下方「我的数据集」</span>
+        <span class="hint">支持多任务排队与防重启自动断点续跑，入库完成后自动移出队列并刷新下方「我的数据集」</span>
       </div>
       <div class="task-list">
         <div v-for="t in tasks" :key="t.id" class="task-item">

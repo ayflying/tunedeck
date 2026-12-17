@@ -9,8 +9,34 @@ import (
 	"testing"
 
 	"tunedeck/server/internal/config"
+	"tunedeck/server/internal/model"
 	"tunedeck/server/internal/store"
 )
+
+type fakeIngestDatasetSaver struct {
+	saved []*model.Dataset
+}
+
+func (f *fakeIngestDatasetSaver) SaveNormalized(
+	_ context.Context,
+	userID int64,
+	name, filename, format string,
+	normalized []byte,
+	count int,
+	_ []json.RawMessage,
+) (*model.Dataset, error) {
+	ds := &model.Dataset{
+		ID:          "ds-mock",
+		UserID:      userID,
+		Name:        name,
+		Filename:    filename,
+		Format:      format,
+		SampleCount: count,
+		SizeBytes:   int64(len(normalized)),
+	}
+	f.saved = append(f.saved, ds)
+	return ds, nil
+}
 
 type memIngestRepo struct {
 	mu    sync.Mutex
@@ -38,7 +64,7 @@ func (m *memIngestRepo) ListByUser(_ context.Context, userID int64) ([]*store.In
 	defer m.mu.Unlock()
 	var list []*store.IngestTaskRecord
 	for i := len(m.order) - 1; i >= 0; i-- {
-		if r, ok := m.items[m.order[i]]; ok && r.UserID == userID {
+		if r, ok := m.items[m.order[i]]; ok && r.UserID == userID && r.Status != "succeeded" {
 			cp := *r
 			list = append(list, &cp)
 		}
@@ -88,6 +114,19 @@ func (m *memIngestRepo) DeleteForUser(_ context.Context, id string, userID int64
 	}
 	delete(m.items, id)
 	return true, nil
+}
+
+func (m *memIngestRepo) DeleteSucceeded(_ context.Context) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for id, r := range m.items {
+		if r.Status == "succeeded" {
+			delete(m.items, id)
+			n++
+		}
+	}
+	return n, nil
 }
 
 func TestIngestQueuePersistenceCancelResumeDelete(t *testing.T) {
@@ -154,5 +193,65 @@ func TestIngestQueuePersistenceCancelResumeDelete(t *testing.T) {
 	}
 	if _, statErr := os.Stat(workDir); !os.IsNotExist(statErr) {
 		t.Fatalf("删除任务后应同步清理切片断点目录: %s", workDir)
+	}
+}
+
+func TestIngestTaskAutoDeletedOnComplete(t *testing.T) {
+	dataDir := t.TempDir()
+	repo := newMemIngestRepo()
+	saver := &fakeIngestDatasetSaver{}
+	svc := NewIngestService(&config.AppConfig{DataDir: dataDir}, nil, nil, repo)
+	svc.datasets = saver
+
+	// 预置一条历史已完成记录，验证 DeleteSucceeded 清理行为
+	_, _ = repo.Create(context.Background(), &store.IngestTaskRecord{
+		ID:     "legacy-done",
+		UserID: 7,
+		Name:   "历史已完成任务",
+		Status: "succeeded",
+	})
+	cleaned, err := repo.DeleteSucceeded(context.Background())
+	if err != nil || cleaned != 1 {
+		t.Fatalf("清理历史已完成任务失败: cleaned=%d err=%v", cleaned, err)
+	}
+
+	analysis, err := svc.Analyze(context.Background(), 7, AnalyzeIngestInput{
+		Name:       "自动移出队列测试",
+		SourceType: "files",
+		Files: []UploadedSourceFile{
+			{Filename: "main.go", Content: []byte("package main\nfunc main() {}\n")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Analyze 失败: %v", err)
+	}
+
+	task, err := svc.StartConvert(context.Background(), 7, analysis.SessionID, StartConvertInput{
+		Name:  "自动移出队列测试",
+		Stage: "pt",
+	})
+	if err != nil {
+		t.Fatalf("StartConvert 失败: %v", err)
+	}
+	workDir := filepath.Join(dataDir, "users", "7", ".ingest", task.ID)
+
+	// 执行队列任务：完成后数据集入库、断点目录清理、任务自动从队列删除
+	svc.processPendingOnce(context.Background())
+
+	if len(saver.saved) != 1 || saver.saved[0].SampleCount != 1 {
+		t.Fatalf("期望数据集已入库 1 条样本，实际: %+v", saver.saved)
+	}
+	tasks, err := svc.ListTasks(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("ListTasks 失败: %v", err)
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("任务入库完成后应自动从队列删除，实际仍剩余: %+v", tasks)
+	}
+	if _, err = svc.GetTask(context.Background(), 7, task.ID); err == nil {
+		t.Fatalf("已完成任务应已从队列记录中删除，不应再查到")
+	}
+	if _, statErr := os.Stat(workDir); !os.IsNotExist(statErr) {
+		t.Fatalf("任务完成后应同步清理切片断点目录: %s", workDir)
 	}
 }

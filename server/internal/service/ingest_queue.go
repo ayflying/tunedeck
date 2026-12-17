@@ -27,6 +27,7 @@ type IngestTaskRepo interface {
 	ListPendingQueue(ctx context.Context) ([]*store.IngestTaskRecord, error)
 	UpdateProgress(ctx context.Context, task *store.IngestTaskRecord) error
 	DeleteForUser(ctx context.Context, id string, userID int64) (bool, error)
+	DeleteSucceeded(ctx context.Context) (int64, error)
 }
 
 // StartQueueLoop 启动持久化队列调度器：服务重启后自动拉起未完成的 running/queued 任务，
@@ -34,6 +35,12 @@ type IngestTaskRepo interface {
 func (s *IngestService) StartQueueLoop(ctx context.Context) {
 	if s.repo == nil {
 		return
+	}
+	// 启动时清理历史已完成的队列记录，只保留待执行、失败或已取消的任务。
+	if cleaned, err := s.repo.DeleteSucceeded(ctx); err != nil {
+		g.Log().Warningf(ctx, "启动清理已完成资料转换任务失败: %v", err)
+	} else if cleaned > 0 {
+		g.Log().Infof(ctx, "已自动清理 %d 条历史已完成的资料转换队列记录", cleaned)
 	}
 	// 服务刚启动时立即检查一次，恢复重启前中断的转换任务。
 	s.processPendingOnce(ctx)
@@ -496,6 +503,10 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 		return
 	}
 
+	if s.datasets == nil {
+		finishErr("failed", "数据集服务未初始化，无法保存生成的数据集")
+		return
+	}
 	filename := sanitizeOutputFilename(rec.Name) + ".jsonl"
 	ds, err := s.datasets.SaveNormalized(context.Background(), rec.UserID, rec.Name, filename, format, normalized, count, preview)
 	if err != nil {
@@ -503,23 +514,26 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 		return
 	}
 
-	// 入库成功后清理临时切片断点目录，释放磁盘空间。
+	// 入库成功后清理临时切片断点目录，并自动从转换队列移除该已完成任务。
 	_ = os.RemoveAll(absWorkDir)
-
-	now := time.Now().UTC()
-	taskMu.Lock()
-	rec.Status = "succeeded"
-	rec.Format = ds.Format
-	rec.Progress = 100.0
-	rec.ProcessedChunks = len(chunks)
-	rec.GeneratedSamples = ds.SampleCount
-	rec.DatasetID = ds.ID
-	rec.DatasetName = ds.Name
-	rec.ErrorMessage = ""
-	rec.FinishedAt = &now
-	rec.Logs = appendIngestLogLine(rec.Logs, fmt.Sprintf("数据集已入库：%s（%d 条 · %s）", ds.Name, ds.SampleCount, ds.Format))
-	taskMu.Unlock()
-	persist()
+	if _, delErr := s.repo.DeleteForUser(context.Background(), rec.ID, rec.UserID); delErr != nil {
+		g.Log().Warningf(context.Background(), "自动移除已完成资料转换任务失败 (task=%s): %v", rec.ID, delErr)
+		// 兜底落为 succeeded，避免任务残留在 running 状态导致重启后重复入库。
+		now := time.Now().UTC()
+		taskMu.Lock()
+		rec.Status = "succeeded"
+		rec.Format = ds.Format
+		rec.Progress = 100.0
+		rec.ProcessedChunks = len(chunks)
+		rec.GeneratedSamples = ds.SampleCount
+		rec.DatasetID = ds.ID
+		rec.DatasetName = ds.Name
+		rec.ErrorMessage = ""
+		rec.FinishedAt = &now
+		rec.Logs = appendIngestLogLine(rec.Logs, fmt.Sprintf("数据集已入库：%s（%d 条 · %s）", ds.Name, ds.SampleCount, ds.Format))
+		taskMu.Unlock()
+		persist()
+	}
 }
 
 // synthesizeAllSFTWithCheckpoint 结合磁盘断点缓存进行 3 并发 AI 合成：
