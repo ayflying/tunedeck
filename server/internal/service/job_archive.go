@@ -1,0 +1,136 @@
+package service
+
+import (
+	"archive/zip"
+	"context"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/gogf/gf/v2/errors/gcode"
+	"github.com/gogf/gf/v2/errors/gerror"
+)
+
+// JobArchiveEntry 描述待打入 LoRA 结果 ZIP 包的单个产物文件。
+type JobArchiveEntry struct {
+	AbsPath   string
+	ZipPath   string
+	SizeBytes int64
+}
+
+// PrepareArtifactsArchive 校验权限并筛选指定训练任务的可导出产物文件列表：
+// - 若根目录已生成最终 LoRA 权重（adapter_config.json / adapter_model.*），自动跳过体积庞大的中间 checkpoint-* 目录，确保下载包精简可直接推理/挂载；
+// - 若任务尚未写完最终权重（例如中断任务），则打包目录内全部已有文件供用户备份恢复。
+func (s *JobService) PrepareArtifactsArchive(ctx context.Context, userID int64, jobID string) (string, []JobArchiveEntry, error) {
+	job, err := s.jobs.GetByIDForUser(ctx, jobID, userID)
+	if err != nil {
+		return "", nil, err
+	}
+	if job == nil {
+		return "", nil, gerror.NewCode(gcode.CodeNotFound, "训练任务不存在或无权导出")
+	}
+	absOutDir, err := safeJoin(s.cfg.OutputDir, job.OutputRelDir)
+	if err != nil {
+		return "", nil, err
+	}
+
+	hasRootAdapter := false
+	for _, marker := range []string{"adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"} {
+		if info, statErr := os.Stat(filepath.Join(absOutDir, marker)); statErr == nil && !info.IsDir() {
+			hasRootAdapter = true
+			break
+		}
+	}
+
+	var entries []JobArchiveEntry
+	walkErr := filepath.WalkDir(absOutDir, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if p == absOutDir {
+			return nil
+		}
+		rel, relErr := filepath.Rel(absOutDir, p)
+		if relErr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if hasRootAdapter && strings.HasPrefix(d.Name(), "checkpoint-") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+		entries = append(entries, JobArchiveEntry{
+			AbsPath:   p,
+			ZipPath:   relSlash,
+			SizeBytes: info.Size(),
+		})
+		return nil
+	})
+	if walkErr != nil {
+		return "", nil, gerror.Wrap(walkErr, "扫描任务产物目录失败")
+	}
+	if len(entries) == 0 {
+		return "", nil, gerror.NewCode(gcode.CodeNotFound, "当前训练任务暂无可导出的产物文件")
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].ZipPath < entries[j].ZipPath
+	})
+
+	archiveName := sanitizeOutputFilename(job.Name) + "-lora.zip"
+	return archiveName, entries, nil
+}
+
+// StreamArtifactsArchive 将任务产物文件流式写入 ZIP 输出流（大权重采用 Store 零压缩提速，文本配置采用 Deflate）。
+func StreamArtifactsArchive(w io.Writer, entries []JobArchiveEntry) error {
+	zw := zip.NewWriter(w)
+	for _, item := range entries {
+		f, err := os.Open(item.AbsPath)
+		if err != nil {
+			_ = zw.Close()
+			return err
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			_ = zw.Close()
+			return err
+		}
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			_ = f.Close()
+			_ = zw.Close()
+			return err
+		}
+		hdr.Name = item.ZipPath
+		ext := strings.ToLower(filepath.Ext(item.ZipPath))
+		if ext == ".safetensors" || ext == ".bin" || ext == ".pt" || ext == ".gguf" {
+			hdr.Method = zip.Store
+		} else {
+			hdr.Method = zip.Deflate
+		}
+
+		entryWriter, err := zw.CreateHeader(hdr)
+		if err != nil {
+			_ = f.Close()
+			_ = zw.Close()
+			return err
+		}
+		if _, err = io.Copy(entryWriter, f); err != nil {
+			_ = f.Close()
+			_ = zw.Close()
+			return err
+		}
+		_ = f.Close()
+	}
+	return zw.Close()
+}

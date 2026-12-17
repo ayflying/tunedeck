@@ -22,7 +22,7 @@ const emit = defineEmits<{
 const form = reactive({
   name: '',
   modelName: '',
-  datasetId: '',
+  datasetIds: [] as string[],
   stage: 'sft' as 'sft' | 'pt',
   template: 'qwen3',
   resumeJobId: '',
@@ -59,10 +59,49 @@ const resumableJobs = computed(() =>
   props.jobs.filter((j) => j.status === 'succeeded' && j.modelName === form.modelName),
 )
 
-function syncStageWithDataset(datasetId: string) {
-  const ds = props.datasets.find((d) => d.id === datasetId)
-  if (!ds) return
-  form.stage = ds.format === 'text' ? 'pt' : 'sft'
+const selectedDatasets = computed(() =>
+  props.datasets.filter((d) => form.datasetIds.includes(d.id)),
+)
+
+const selectedDatasetSamples = computed(() =>
+  selectedDatasets.value.reduce((acc, d) => acc + d.sampleCount, 0),
+)
+
+function datasetStage(ds: Dataset): 'pt' | 'sft' {
+  return ds.format === 'text' ? 'pt' : 'sft'
+}
+
+function isDatasetDisabled(ds: Dataset): boolean {
+  if (form.datasetIds.length === 0) return false
+  return datasetStage(ds) !== form.stage
+}
+
+function toggleDataset(ds: Dataset) {
+  const idx = form.datasetIds.indexOf(ds.id)
+  if (idx >= 0) {
+    form.datasetIds.splice(idx, 1)
+    return
+  }
+  const st = datasetStage(ds)
+  if (form.datasetIds.length === 0) {
+    form.stage = st
+  } else if (st !== form.stage) {
+    return
+  }
+  form.datasetIds.push(ds.id)
+}
+
+function selectAllStageDatasets() {
+  const sameStage = props.datasets.filter((d) => datasetStage(d) === form.stage)
+  form.datasetIds = sameStage.map((d) => d.id)
+}
+
+function onStageChange() {
+  // 切换训练阶段时仅保留与新阶段匹配的数据集，避免 PT/SFT 混选
+  const matched = props.datasets.filter(
+    (d) => form.datasetIds.includes(d.id) && datasetStage(d) === form.stage,
+  )
+  form.datasetIds = matched.map((d) => d.id)
 }
 
 watch(
@@ -92,9 +131,11 @@ watch(
 watch(
   () => props.datasets,
   (list) => {
-    if (!form.datasetId && list.length > 0) {
-      form.datasetId = list[0].id
-      syncStageWithDataset(list[0].id)
+    const valid = new Set(list.map((d) => d.id))
+    form.datasetIds = form.datasetIds.filter((id) => valid.has(id))
+    if (form.datasetIds.length === 0 && list.length > 0) {
+      form.datasetIds = [list[0].id]
+      form.stage = datasetStage(list[0])
     }
   },
   { immediate: true },
@@ -141,18 +182,14 @@ function onModelSelect() {
   }
 }
 
-function onDatasetSelect() {
-  syncStageWithDataset(form.datasetId)
-}
-
 async function handleStart() {
   errorMsg.value = ''
   if (!form.modelName) {
     errorMsg.value = '请先选择底座模型'
     return
   }
-  if (!form.datasetId) {
-    errorMsg.value = '请先选择训练数据集'
+  if (form.datasetIds.length === 0) {
+    errorMsg.value = '请至少勾选一个训练数据集'
     return
   }
   const lr = Number(form.learningRate)
@@ -166,7 +203,8 @@ async function handleStart() {
     const res = await jobApi.create({
       name: form.name.trim(),
       modelName: form.modelName,
-      datasetId: form.datasetId,
+      datasetId: form.datasetIds[0],
+      datasetIds: [...form.datasetIds],
       stage: form.stage,
       finetuningType: 'lora',
       template: form.template,
@@ -297,7 +335,7 @@ onUnmounted(stopPolling)
           </div>
           <div>
             <label class="field-label" for="job-stage">训练模式</label>
-            <select id="job-stage" v-model="form.stage" class="select">
+            <select id="job-stage" v-model="form.stage" class="select" @change="onStageChange">
               <option value="sft">SFT（指令对话微调）</option>
               <option value="pt">PT（纯文本/源码增量预训练）</option>
             </select>
@@ -328,19 +366,59 @@ onUnmounted(stopPolling)
 
         <div>
           <div class="label-row">
-            <label class="field-label" for="job-dataset">训练数据集（仅本人数据，选中自动匹配模式）</label>
-            <button type="button" class="link-btn" @click="$emit('goDatasets')">
-              AI 智能导入 / 管理
-            </button>
+            <label class="field-label">
+              训练数据集（支持多选同阶段联合训练 · 已选 {{ form.datasetIds.length }} 份，共
+              {{ selectedDatasetSamples }} 条样本）
+            </label>
+            <div class="ds-quick-actions">
+              <button
+                v-if="datasets.length > 0"
+                type="button"
+                class="link-btn"
+                @click="selectAllStageDatasets"
+              >
+                全选 {{ form.stage.toUpperCase() }}
+              </button>
+              <button
+                v-if="form.datasetIds.length > 0"
+                type="button"
+                class="link-btn"
+                @click="form.datasetIds = []"
+              >
+                清空
+              </button>
+              <button type="button" class="link-btn" @click="$emit('goDatasets')">
+                AI 智能导入 / 合并
+              </button>
+            </div>
           </div>
-          <select id="job-dataset" v-model="form.datasetId" class="select" @change="onDatasetSelect">
-            <option value="" disabled>
-              {{ datasets.length ? '请选择数据集' : '暂无数据集，请先上传或导入示例' }}
-            </option>
-            <option v-for="ds in datasets" :key="ds.id" :value="ds.id">
-              {{ ds.name }}（{{ ds.sampleCount }} 条 · {{ ds.format === 'text' ? 'PT' : 'SFT/' + ds.format }}）
-            </option>
-          </select>
+
+          <div v-if="datasets.length === 0" class="ds-empty-hint">
+            暂无数据集，请先在「我的数据集」上传、AI 导入或导入内置示例。
+          </div>
+          <div v-else class="ds-multi-list">
+            <label
+              v-for="ds in datasets"
+              :key="ds.id"
+              class="ds-multi-item"
+              :class="{
+                selected: form.datasetIds.includes(ds.id),
+                disabled: isDatasetDisabled(ds),
+              }"
+            >
+              <input
+                type="checkbox"
+                :checked="form.datasetIds.includes(ds.id)"
+                :disabled="isDatasetDisabled(ds)"
+                @change="toggleDataset(ds)"
+              />
+              <span class="ds-multi-name">{{ ds.name }}</span>
+              <span class="badge badge-neutral mono">
+                {{ ds.format === 'text' ? 'PT' : 'SFT/' + ds.format }}
+              </span>
+              <span class="ds-multi-cnt mono">{{ ds.sampleCount }} 条</span>
+            </label>
+          </div>
         </div>
 
         <div v-if="resumableJobs.length > 0">
@@ -695,6 +773,68 @@ onUnmounted(stopPolling)
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ds-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ds-empty-hint {
+  padding: 10px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.ds-multi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 196px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.ds-multi-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--bg-surface);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ds-multi-item.selected {
+  border-color: var(--accent-border);
+  background: var(--accent-soft, rgba(37, 99, 235, 0.06));
+}
+
+.ds-multi-item.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ds-multi-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ds-multi-cnt {
+  font-size: 12px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
 }
 
 @media (max-width: 1080px) {

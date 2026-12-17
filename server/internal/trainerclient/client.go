@@ -35,15 +35,22 @@ func New(baseURL, token string) *Client {
 	}
 }
 
+// DatasetSpec 描述单份参与联合训练的数据集文件路径与格式。
+type DatasetSpec struct {
+	RelPath string `json:"relPath"`
+	Format  string `json:"format"`
+}
+
 // StartJobRequest 发给 trainer 启动微调任务的完整参数包。
 type StartJobRequest struct {
-	JobID          string                 `json:"jobId"`
-	UserID         int64                  `json:"userId"`
-	ModelPath      string                 `json:"modelPath"`
-	DatasetRelPath string                 `json:"datasetRelPath"`
-	DatasetFormat  string                 `json:"datasetFormat"`
-	OutputRelDir   string                 `json:"outputRelDir"`
-	LogRelPath     string                 `json:"logRelPath"`
+	JobID                string                 `json:"jobId"`
+	UserID               int64                  `json:"userId"`
+	ModelPath            string                 `json:"modelPath"`
+	DatasetRelPath       string                 `json:"datasetRelPath"`
+	DatasetFormat        string                 `json:"datasetFormat"`
+	Datasets             []DatasetSpec          `json:"datasets,omitempty"`
+	OutputRelDir         string                 `json:"outputRelDir"`
+	LogRelPath           string                 `json:"logRelPath"`
 	Stage                string                 `json:"stage"`
 	FinetuningType       string                 `json:"finetuningType"`
 	Template             string                 `json:"template"`

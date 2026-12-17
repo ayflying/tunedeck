@@ -21,7 +21,7 @@ func NewJobStore() *JobStore {
 }
 
 const jobSelectColumns = `id, user_id, name, model_name, model_path,
-COALESCE(dataset_id, '') AS dataset_id, dataset_name,
+COALESCE(dataset_id, '') AS dataset_id, COALESCE(dataset_ids_json, '[]') AS dataset_ids_json, dataset_name,
 stage, finetuning_type, template, COALESCE(resume_job_id, '') AS resume_job_id,
 COALESCE(resume_from_checkpoint, FALSE) AS resume_from_checkpoint, hyperparams_json,
 status, progress, current_step, total_steps, current_loss,
@@ -37,6 +37,15 @@ func decodeJob(rec gdb.Record) (*model.TrainJob, error) {
 	if job.HyperparamsJSON != "" {
 		_ = json.Unmarshal([]byte(job.HyperparamsJSON), &job.Hyperparams)
 	}
+	if job.DatasetIDsJSON != "" {
+		_ = json.Unmarshal([]byte(job.DatasetIDsJSON), &job.DatasetIDs)
+	}
+	if len(job.DatasetIDs) == 0 && job.DatasetID != "" {
+		job.DatasetIDs = []string{job.DatasetID}
+	}
+	if job.DatasetIDs == nil {
+		job.DatasetIDs = []string{}
+	}
 	return &job, nil
 }
 
@@ -46,6 +55,14 @@ func (s *JobStore) Create(ctx context.Context, job *model.TrainJob) (*model.Trai
 	if err != nil {
 		return nil, gerror.Wrap(err, "序列化训练超参数失败")
 	}
+	dsIDs := job.DatasetIDs
+	if len(dsIDs) == 0 && job.DatasetID != "" {
+		dsIDs = []string{job.DatasetID}
+	}
+	dsIDsBytes, _ := json.Marshal(dsIDs)
+	if len(dsIDsBytes) == 0 {
+		dsIDsBytes = []byte("[]")
+	}
 	var datasetID any = job.DatasetID
 	if job.DatasetID == "" {
 		datasetID = nil
@@ -54,12 +71,12 @@ func (s *JobStore) Create(ctx context.Context, job *model.TrainJob) (*model.Trai
 		ctx,
 		`INSERT INTO td_train_jobs (
 			id, user_id, name, model_name, model_path,
-			dataset_id, dataset_name, stage, finetuning_type, template, resume_job_id, resume_from_checkpoint,
+			dataset_id, dataset_ids_json, dataset_name, stage, finetuning_type, template, resume_job_id, resume_from_checkpoint,
 			hyperparams_json, status, output_rel_dir, log_rel_path
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING `+jobSelectColumns,
 		job.ID, job.UserID, job.Name, job.ModelName, job.ModelPath,
-		datasetID, job.DatasetName, job.Stage, job.FinetuningType, job.Template, job.ResumeJobID, job.ResumeFromCheckpoint,
+		datasetID, string(dsIDsBytes), job.DatasetName, job.Stage, job.FinetuningType, job.Template, job.ResumeJobID, job.ResumeFromCheckpoint,
 		string(hpBytes), job.Status, job.OutputRelDir, job.LogRelPath,
 	)
 	if err != nil {

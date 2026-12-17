@@ -201,6 +201,31 @@ export const ingestApi = {
     }),
 }
 
+async function downloadAuthedBlob(
+  url: string,
+  filename: string,
+  errorText: string,
+): Promise<void> {
+  const headers: Record<string, string> = {}
+  const token = getSavedToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  const resp = await fetch(url, {
+    headers,
+    credentials: 'include',
+  })
+  if (!resp.ok) {
+    const payload = (await resp.json().catch(() => null)) as { message?: string } | null
+    throw new Error(payload?.message || errorText)
+  }
+  const blob = await resp.blob()
+  const objUrl = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = objUrl
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(objUrl)
+}
+
 export const datasetApi = {
   list: () => request<{ datasets: Dataset[] }>('/datasets'),
   upload: (name: string, file: File) => {
@@ -213,6 +238,22 @@ export const datasetApi = {
     })
   },
   importSample: () => request<{ dataset: Dataset }>('/datasets/import-sample', { method: 'POST' }),
+  merge: (payload: {
+    name?: string
+    datasetIds: string[]
+    deduplicate?: boolean
+    deleteSources?: boolean
+  }) =>
+    request<{ dataset: Dataset }>('/datasets/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  download: (id: string, filename: string) =>
+    downloadAuthedBlob(
+      `/api/v1/datasets/${encodeURIComponent(id)}/download`,
+      filename,
+      '导出数据集失败',
+    ),
   remove: (id: string) => request<{ ok: boolean }>(`/datasets/${id}`, { method: 'DELETE' }),
 }
 
@@ -220,6 +261,7 @@ export interface CreateJobPayload {
   name: string
   modelName: string
   datasetId: string
+  datasetIds?: string[]
   stage: string
   finetuningType: string
   template: string
@@ -247,23 +289,14 @@ export const jobApi = {
     const params = new URLSearchParams({ path: relPath })
     return `/api/v1/jobs/${id}/artifacts/download?${params.toString()}`
   },
-  async downloadArtifact(id: string, relPath: string, filename: string) {
-    const headers: Record<string, string> = {}
-    const token = getSavedToken()
-    if (token) headers.Authorization = `Bearer ${token}`
-    const resp = await fetch(jobApi.downloadUrl(id, relPath), {
-      headers,
-      credentials: 'include',
-    })
-    if (!resp.ok) throw new Error('下载文件失败')
-    const blob = await resp.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    a.click()
-    URL.revokeObjectURL(url)
-  },
+  downloadArtifact: (id: string, relPath: string, filename: string) =>
+    downloadAuthedBlob(jobApi.downloadUrl(id, relPath), filename, '下载文件失败'),
+  downloadArchive: (id: string, filename: string) =>
+    downloadAuthedBlob(
+      `/api/v1/jobs/${encodeURIComponent(id)}/artifacts/archive`,
+      filename,
+      '打包导出训练结果失败',
+    ),
 }
 
 export const compareApi = {

@@ -14,6 +14,7 @@ import type {
 
 const props = defineProps<{
   jobs: TrainJob[]
+  preselectedJobId?: string
 }>()
 
 const emit = defineEmits<{
@@ -243,6 +244,21 @@ async function copyOllamaCmd(exp: ModelExport) {
 }
 
 watch(
+  [() => props.preselectedJobId, succeededJobs],
+  ([jobId, list]) => {
+    if (!jobId) return
+    const target = list.find((j) => j.id === jobId)
+    if (!target) return
+    selectedBaseModel.value = target.modelName
+    selectedIds.value = [target.id]
+    if (weightsMap.value[target.id] === undefined) {
+      weightsMap.value[target.id] = 1.0
+    }
+  },
+  { immediate: true },
+)
+
+watch(
   baseModelNames,
   (names) => {
     if (!names.includes(selectedBaseModel.value)) {
@@ -253,7 +269,14 @@ watch(
 )
 
 watch(selectedBaseModel, () => {
-  // 切换底座模型时清空之前勾选的 LoRA，避免跨底座混选
+  // 切换底座模型时保留同底座预选任务，否则默认选中第一个同底座任务，避免跨底座混选
+  const validSelected = selectedIds.value.filter((id) =>
+    candidateJobs.value.some((j) => j.id === id),
+  )
+  if (validSelected.length > 0) {
+    selectedIds.value = validSelected
+    return
+  }
   const first = candidateJobs.value[0]
   selectedIds.value = first ? [first.id] : []
   if (first && weightsMap.value[first.id] === undefined) {

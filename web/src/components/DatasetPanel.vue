@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { datasetApi } from '@/api/endpoints'
 import { formatBytes, formatTime } from '@/api/http'
 import AiConfigCard from '@/components/AiConfigCard.vue'
@@ -19,10 +19,105 @@ const name = ref('')
 const selectedFile = ref<File | null>(null)
 const uploading = ref(false)
 const importing = ref(false)
+const merging = ref(false)
+const exportingId = ref('')
 const showDirectUpload = ref(false)
 const message = ref('')
 const errorMsg = ref('')
 const previewDataset = ref<Dataset | null>(null)
+
+// 批量合并选择状态
+const selectedIds = ref<string[]>([])
+const mergeName = ref('')
+const mergeDeduplicate = ref(true)
+const mergeDeleteSources = ref(false)
+
+const selectedDatasets = computed(() =>
+  props.datasets.filter((d) => selectedIds.value.includes(d.id)),
+)
+
+const selectedStage = computed<'pt' | 'sft' | null>(() => {
+  if (selectedDatasets.value.length === 0) return null
+  return selectedDatasets.value[0].format === 'text' ? 'pt' : 'sft'
+})
+
+const selectedTotalSamples = computed(() =>
+  selectedDatasets.value.reduce((acc, d) => acc + d.sampleCount, 0),
+)
+
+watch(
+  () => props.datasets,
+  (list) => {
+    const valid = new Set(list.map((d) => d.id))
+    selectedIds.value = selectedIds.value.filter((id) => valid.has(id))
+  },
+)
+
+function isMergeDisabled(ds: Dataset): boolean {
+  if (!selectedStage.value) return false
+  const dsStage = ds.format === 'text' ? 'pt' : 'sft'
+  return dsStage !== selectedStage.value
+}
+
+function toggleSelect(ds: Dataset) {
+  if (isMergeDisabled(ds)) return
+  const idx = selectedIds.value.indexOf(ds.id)
+  if (idx >= 0) {
+    selectedIds.value.splice(idx, 1)
+  } else {
+    selectedIds.value.push(ds.id)
+  }
+}
+
+function clearSelection() {
+  selectedIds.value = []
+  mergeName.value = ''
+  mergeDeleteSources.value = false
+}
+
+async function handleMerge() {
+  if (selectedIds.value.length < 2) {
+    errorMsg.value = '请至少勾选 2 个同阶段数据集后再合并'
+    return
+  }
+  if (
+    mergeDeleteSources.value &&
+    !window.confirm(`确认合并所选 ${selectedIds.value.length} 份数据集并在成功后删除原零碎数据集吗？`)
+  ) {
+    return
+  }
+  merging.value = true
+  errorMsg.value = ''
+  message.value = ''
+  try {
+    const res = await datasetApi.merge({
+      name: mergeName.value.trim(),
+      datasetIds: [...selectedIds.value],
+      deduplicate: mergeDeduplicate.value,
+      deleteSources: mergeDeleteSources.value,
+    })
+    message.value = `已合并生成数据集「${res.dataset.name}」（共 ${res.dataset.sampleCount} 条 · ${res.dataset.format}）。`
+    clearSelection()
+    emit('changed')
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '合并数据集失败'
+  } finally {
+    merging.value = false
+  }
+}
+
+async function handleExport(ds: Dataset) {
+  errorMsg.value = ''
+  exportingId.value = ds.id
+  try {
+    const safe = ds.name.replace(/[\\/:*?"<>|]+/g, '_').trim() || ds.id
+    await datasetApi.download(ds.id, `${safe}.jsonl`)
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '导出数据集失败'
+  } finally {
+    exportingId.value = ''
+  }
+}
 
 function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement
@@ -141,6 +236,39 @@ function formatStageHint(format: string): string {
       <div v-if="errorMsg" class="alert-err" style="margin-bottom: 12px">{{ errorMsg }}</div>
       <div v-if="message" class="alert-info" style="margin-bottom: 12px">{{ message }}</div>
 
+      <div v-if="selectedIds.length > 0" class="merge-bar">
+        <div class="merge-summary">
+          <strong>已勾选 {{ selectedIds.length }} 份{{ selectedStage === 'pt' ? ' PT ' : ' SFT ' }}数据集</strong>
+          <span class="sub-file mono">（合计 {{ selectedTotalSamples }} 条样本，仅同阶段可合并）</span>
+        </div>
+        <div class="merge-controls">
+          <input
+            v-model="mergeName"
+            class="input merge-name-input"
+            placeholder="新数据集名称（留空自动命名）"
+          />
+          <label class="check-opt">
+            <input v-model="mergeDeduplicate" type="checkbox" />
+            <span>按内容去重</span>
+          </label>
+          <label class="check-opt">
+            <input v-model="mergeDeleteSources" type="checkbox" />
+            <span>合并后删除原数据集</span>
+          </label>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="selectedIds.length < 2 || merging"
+            @click="handleMerge"
+          >
+            {{ merging ? '合并中…' : `合并所选（${selectedIds.length}）` }}
+          </button>
+          <button type="button" class="btn btn-sm" :disabled="merging" @click="clearSelection">
+            取消勾选
+          </button>
+        </div>
+      </div>
+
       <div v-if="datasets.length === 0" class="empty-box">
         还没有数据集。你可以在上方直接上传源码/文档/链接让 AI 自动整理，或点击右上角「一键导入内置示例」立即体验训练。
       </div>
@@ -149,16 +277,30 @@ function formatStageHint(format: string): string {
         <table class="data-table">
           <thead>
             <tr>
+              <th style="width: 38px">选</th>
               <th>名称</th>
               <th>适用模式 / 格式</th>
               <th>样本条数</th>
               <th>体积</th>
               <th>上传时间</th>
-              <th style="width: 160px">操作</th>
+              <th style="width: 220px">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="ds in datasets" :key="ds.id">
+            <tr
+              v-for="ds in datasets"
+              :key="ds.id"
+              :class="{ 'row-disabled': isMergeDisabled(ds) }"
+            >
+              <td>
+                <input
+                  type="checkbox"
+                  :checked="selectedIds.includes(ds.id)"
+                  :disabled="isMergeDisabled(ds)"
+                  :title="isMergeDisabled(ds) ? '仅支持勾选同阶段（全 PT 或全 SFT）数据集合并' : '勾选参与合并'"
+                  @change="toggleSelect(ds)"
+                />
+              </td>
               <td>
                 <strong>{{ ds.name }}</strong>
                 <div class="sub-file mono">{{ ds.filename }}</div>
@@ -180,6 +322,14 @@ function formatStageHint(format: string): string {
               <td>
                 <div class="row-actions">
                   <button type="button" class="btn btn-sm" @click="previewDataset = ds">预览</button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :disabled="exportingId === ds.id"
+                    @click="handleExport(ds)"
+                  >
+                    {{ exportingId === ds.id ? '导出中…' : '导出' }}
+                  </button>
                   <button type="button" class="btn btn-danger btn-sm" @click="handleDelete(ds)">
                     删除
                   </button>
@@ -267,6 +417,50 @@ function formatStageHint(format: string): string {
 .row-actions {
   display: flex;
   gap: 8px;
+}
+
+.merge-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.merge-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.merge-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.merge-name-input {
+  width: 240px;
+  max-width: 100%;
+}
+
+.check-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.row-disabled {
+  opacity: 0.5;
 }
 
 .empty-box {

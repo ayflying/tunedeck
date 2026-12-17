@@ -86,7 +86,9 @@ var Main = gcmd.Command{
 			group.Group("/", func(authed *ghttp.RouterGroup) {
 				authed.Middleware(middleware.RequireAuth(authSvc))
 				authed.Bind(authPrivateCtrl, systemCtrl, aiCtrl, modelCtrl, datasetCtrl, ingestCtrl, jobCtrl, exportCtrl, compareCtrl)
+				authed.GET("/datasets/{id}/download", controller.NewDatasetDownloadHandler(datasetSvc))
 				authed.GET("/jobs/{id}/artifacts/download", controller.NewJobDownloadHandler(jobSvc))
+				authed.GET("/jobs/{id}/artifacts/archive", controller.NewJobArchiveHandler(jobSvc))
 				authed.GET("/exports/{id}/artifacts/download", controller.NewExportDownloadHandler(exportSvc))
 			})
 		})

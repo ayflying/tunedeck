@@ -12,12 +12,14 @@ defineProps<{
 const emit = defineEmits<{
   changed: []
   compareJob: [jobId: string]
+  exportJob: [jobId: string]
 }>()
 
 const activeJob = ref<TrainJob | null>(null)
 const artifacts = ref<ArtifactFile[]>([])
 const logContent = ref('')
 const loadingDetail = ref(false)
+const exportingJobId = ref('')
 const errorMsg = ref('')
 
 async function inspectJob(job: TrainJob) {
@@ -78,6 +80,19 @@ async function handleDownload(file: ArtifactFile) {
     errorMsg.value = err instanceof Error ? err.message : '下载失败'
   }
 }
+
+async function handleExportArchive(job: TrainJob) {
+  errorMsg.value = ''
+  exportingJobId.value = job.id
+  try {
+    const safe = job.name.replace(/[\\/:*?"<>|]+/g, '_').trim() || job.id
+    await jobApi.downloadArchive(job.id, `${safe}-lora.zip`)
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '打包导出 LoRA 失败'
+  } finally {
+    exportingJobId.value = ''
+  }
+}
 </script>
 
 <template>
@@ -108,7 +123,7 @@ async function handleDownload(file: ArtifactFile) {
               <th>状态</th>
               <th>进度 / Loss</th>
               <th>创建时间</th>
-              <th style="width: 310px">操作</th>
+              <th style="width: 380px">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -141,6 +156,23 @@ async function handleDownload(file: ArtifactFile) {
                     @click="emit('compareJob', job.id)"
                   >
                     效果对比
+                  </button>
+                  <button
+                    v-if="job.status === 'succeeded'"
+                    type="button"
+                    class="btn btn-sm"
+                    @click="emit('exportJob', job.id)"
+                  >
+                    融合导出
+                  </button>
+                  <button
+                    v-if="job.status === 'succeeded'"
+                    type="button"
+                    class="btn btn-sm"
+                    :disabled="exportingJobId === job.id"
+                    @click="handleExportArchive(job)"
+                  >
+                    {{ exportingJobId === job.id ? '打包中…' : '导出 LoRA' }}
                   </button>
                   <button
                     v-if="job.status === 'failed' || job.status === 'cancelled'"
@@ -181,7 +213,25 @@ async function handleDownload(file: ArtifactFile) {
           <h2>任务详情：{{ activeJob.name }}</h2>
           <p class="desc mono">容器输出路径：/output/{{ activeJob.outputRelDir }}</p>
         </div>
-        <button type="button" class="btn btn-sm" @click="activeJob = null">关闭详情</button>
+        <div class="row-actions">
+          <button
+            v-if="activeJob.status === 'succeeded'"
+            type="button"
+            class="btn btn-primary btn-sm"
+            @click="emit('exportJob', activeJob.id)"
+          >
+            去融合导出（GGUF/HF）
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="exportingJobId === activeJob.id"
+            @click="handleExportArchive(activeJob)"
+          >
+            {{ exportingJobId === activeJob.id ? '打包中…' : '一键打包下载 ZIP' }}
+          </button>
+          <button type="button" class="btn btn-sm" @click="activeJob = null">关闭详情</button>
+        </div>
       </div>
 
       <div v-if="loadingDetail" class="desc">加载产物与日志中…</div>

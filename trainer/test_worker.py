@@ -8,7 +8,9 @@ from compare_engine import _safe_resolve_dir, format_compare_prompt
 from job_runner import (
     JobState,
     build_dataset_info,
+    build_multi_dataset_info,
     find_latest_checkpoint,
+    normalize_dataset_specs,
     parse_progress_line,
     render_train_yaml,
 )
@@ -24,6 +26,29 @@ class TestTrainerJobRunner(unittest.TestCase):
         info = build_dataset_info("ds_pt", "code.jsonl", "text")
         self.assertEqual(info["ds_pt"]["file_name"], "code.jsonl")
         self.assertEqual(info["ds_pt"]["columns"]["prompt"], "text")
+
+    def test_multi_dataset_specs_and_info(self) -> None:
+        specs = normalize_dataset_specs(
+            {
+                "datasets": [
+                    {"relPath": "users/1/a.jsonl", "format": "messages"},
+                    {"relPath": "users/1/b.jsonl", "format": "alpaca"},
+                ]
+            }
+        )
+        self.assertEqual(len(specs), 2)
+        ds_key, ds_info = build_multi_dataset_info(
+            "12345678-abcd",
+            [("00_a.jsonl", "messages"), ("01_b.jsonl", "alpaca")],
+        )
+        self.assertEqual(ds_key, "user_ds_12345678_0,user_ds_12345678_1")
+        self.assertIn("user_ds_12345678_0", ds_info)
+        self.assertIn("user_ds_12345678_1", ds_info)
+        self.assertEqual(ds_info["user_ds_12345678_1"]["formatting"], "alpaca")
+
+        # 兼容单数据集旧入参
+        single = normalize_dataset_specs({"datasetRelPath": "users/1/only.jsonl", "datasetFormat": "text"})
+        self.assertEqual(single, [{"relPath": "users/1/only.jsonl", "format": "text"}])
 
     def test_render_train_yaml(self) -> None:
         payload = {

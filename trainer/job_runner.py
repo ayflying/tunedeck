@@ -101,6 +101,49 @@ def build_dataset_info(dataset_name: str, file_name: str, fmt: str) -> dict[str,
     }
 
 
+def normalize_dataset_specs(payload: dict[str, Any]) -> list[dict[str, str]]:
+    """兼容单数据集与多数据集联合训练入参，返回标准化的 [{relPath, format}] 列表。"""
+    raw_list = payload.get("datasets")
+    specs: list[dict[str, str]] = []
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            rel = str(item.get("relPath") or "").strip()
+            if not rel:
+                continue
+            fmt = str(item.get("format") or "messages").strip() or "messages"
+            specs.append({"relPath": rel, "format": fmt})
+    if not specs:
+        single_rel = str(payload.get("datasetRelPath") or "").strip()
+        if single_rel:
+            specs.append(
+                {
+                    "relPath": single_rel,
+                    "format": str(payload.get("datasetFormat") or "messages").strip() or "messages",
+                }
+            )
+    if not specs:
+        raise ValueError("缺少训练数据集路径（datasets 或 datasetRelPath）")
+    return specs
+
+
+def build_multi_dataset_info(job_id: str, staged_items: list[tuple[str, str]]) -> tuple[str, dict[str, Any]]:
+    """为多数据集联合训练生成 LLaMA-Factory dataset_info.json 映射与逗号分隔的 dataset 名称串。"""
+    if len(staged_items) == 1:
+        file_name, fmt = staged_items[0]
+        ds_key = f"user_ds_{job_id[:8]}"
+        return ds_key, build_dataset_info(ds_key, file_name, fmt)
+
+    merged_info: dict[str, Any] = {}
+    keys: list[str] = []
+    for idx, (file_name, fmt) in enumerate(staged_items):
+        ds_key = f"user_ds_{job_id[:8]}_{idx}"
+        keys.append(ds_key)
+        merged_info.update(build_dataset_info(ds_key, file_name, fmt))
+    return ",".join(keys), merged_info
+
+
 def find_latest_checkpoint(out_dir: Path) -> Path | None:
     """在任务输出目录中查找最新的有效 HuggingFace checkpoint-* 目录，用于断点续训。"""
     if not out_dir.is_dir():
@@ -240,9 +283,13 @@ class JobManager:
             )
 
         job_id = str(payload["jobId"])
-        dataset_src = _safe_resolve(self.data_dir, str(payload["datasetRelPath"]))
-        if not dataset_src.is_file():
-            raise FileNotFoundError(f"数据集文件不存在: {dataset_src}")
+        dataset_specs = normalize_dataset_specs(payload)
+        resolved_datasets: list[tuple[Path, str]] = []
+        for spec in dataset_specs:
+            dataset_src = _safe_resolve(self.data_dir, spec["relPath"])
+            if not dataset_src.is_file():
+                raise FileNotFoundError(f"数据集文件不存在: {dataset_src}")
+            resolved_datasets.append((dataset_src, spec["format"]))
 
         out_dir = _safe_resolve(self.output_dir, str(payload["outputRelDir"]))
         log_path = _safe_resolve(self.output_dir, str(payload["logRelPath"]))
@@ -270,17 +317,20 @@ class JobManager:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             ds_stage_dir.mkdir(parents=True, exist_ok=True)
 
-            # 在任务私有暂存目录放置数据集软链（失败则拷贝）与独立 dataset_info.json，实现用户零互相干扰。
-            staged_ds = ds_stage_dir / dataset_src.name
-            if staged_ds.exists() or staged_ds.is_symlink():
-                staged_ds.unlink()
-            try:
-                staged_ds.symlink_to(dataset_src)
-            except OSError:
-                shutil.copy2(dataset_src, staged_ds)
+            # 在任务私有暂存目录放置数据集软链（失败则拷贝）与独立 dataset_info.json，支持多数据集零拷贝联合训练。
+            staged_items: list[tuple[str, str]] = []
+            for idx, (dataset_src, fmt) in enumerate(resolved_datasets):
+                staged_name = dataset_src.name if len(resolved_datasets) == 1 else f"{idx:02d}_{dataset_src.name}"
+                staged_ds = ds_stage_dir / staged_name
+                if staged_ds.exists() or staged_ds.is_symlink():
+                    staged_ds.unlink()
+                try:
+                    staged_ds.symlink_to(dataset_src)
+                except OSError:
+                    shutil.copy2(dataset_src, staged_ds)
+                staged_items.append((staged_ds.name, fmt))
 
-            ds_key = f"user_ds_{job_id[:8]}"
-            ds_info = build_dataset_info(ds_key, staged_ds.name, str(payload.get("datasetFormat") or "messages"))
+            ds_key, ds_info = build_multi_dataset_info(job_id, staged_items)
             (ds_stage_dir / "dataset_info.json").write_text(
                 json.dumps(ds_info, ensure_ascii=False, indent=2),
                 encoding="utf-8",

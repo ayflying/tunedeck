@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 
 	"github.com/gogf/gf/v2/net/ghttp"
 
@@ -40,6 +42,7 @@ func (c *JobController) Create(ctx context.Context, req *jobv1.CreateJobReq) (*j
 		Name:           req.Name,
 		ModelName:      req.ModelName,
 		DatasetID:      req.DatasetID,
+		DatasetIDs:     req.DatasetIDs,
 		Stage:          req.Stage,
 		FinetuningType: req.FinetuningType,
 		Template:       req.Template,
@@ -142,5 +145,31 @@ func NewJobDownloadHandler(jobSvc *service.JobService) func(r *ghttp.Request) {
 			return
 		}
 		r.Response.ServeFileDownload(absPath, filename)
+	}
+}
+
+// NewJobArchiveHandler 将指定训练任务的最终 LoRA 产物一键打包为 ZIP 流式下载。
+func NewJobArchiveHandler(jobSvc *service.JobService) func(r *ghttp.Request) {
+	return func(r *ghttp.Request) {
+		user, err := middleware.CurrentUser(r.GetCtx())
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		jobID := r.Get("id").String()
+		archiveName, entries, err := jobSvc.PrepareArtifactsArchive(r.GetCtx(), user.ID, jobID)
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		escaped := url.PathEscape(archiveName)
+		r.Response.Header().Set("Content-Type", "application/zip")
+		r.Response.Header().Set(
+			"Content-Disposition",
+			fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, archiveName, escaped),
+		)
+		if err = service.StreamArtifactsArchive(r.Response.Writer, entries); err != nil {
+			r.SetError(err)
+		}
 	}
 }

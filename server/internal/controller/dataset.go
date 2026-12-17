@@ -5,6 +5,7 @@ import (
 
 	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/errors/gerror"
+	"github.com/gogf/gf/v2/net/ghttp"
 
 	datasetv1 "tunedeck/server/api/dataset/v1"
 	"tunedeck/server/internal/middleware"
@@ -65,6 +66,23 @@ func (c *DatasetController) ImportSample(ctx context.Context, _ *datasetv1.Impor
 	return &datasetv1.DatasetRes{Dataset: ds}, nil
 }
 
+func (c *DatasetController) Merge(ctx context.Context, req *datasetv1.MergeDatasetsReq) (*datasetv1.DatasetRes, error) {
+	user, err := middleware.CurrentUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ds, err := c.datasetSvc.MergeForUser(ctx, user.ID, service.MergeDatasetsInput{
+		Name:          req.Name,
+		DatasetIDs:    req.DatasetIDs,
+		Deduplicate:   req.Deduplicate,
+		DeleteSources: req.DeleteSources,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &datasetv1.DatasetRes{Dataset: ds}, nil
+}
+
 func (c *DatasetController) Delete(ctx context.Context, req *datasetv1.DeleteDatasetReq) (*datasetv1.DeleteDatasetRes, error) {
 	user, err := middleware.CurrentUser(ctx)
 	if err != nil {
@@ -74,4 +92,22 @@ func (c *DatasetController) Delete(ctx context.Context, req *datasetv1.DeleteDat
 		return nil, err
 	}
 	return &datasetv1.DeleteDatasetRes{OK: true}, nil
+}
+
+// NewDatasetDownloadHandler 返回数据集 JSONL 流式下载处理器（独立于 Controller 绑定，避免路由冲突）。
+func NewDatasetDownloadHandler(datasetSvc *service.DatasetService) func(r *ghttp.Request) {
+	return func(r *ghttp.Request) {
+		user, err := middleware.CurrentUser(r.GetCtx())
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		datasetID := r.Get("id").String()
+		absPath, filename, err := datasetSvc.ResolveDownloadFile(r.GetCtx(), user.ID, datasetID)
+		if err != nil {
+			r.SetError(err)
+			return
+		}
+		r.Response.ServeFileDownload(absPath, filename)
+	}
 }

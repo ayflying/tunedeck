@@ -26,6 +26,7 @@ const jobs = ref<TrainJob[]>([])
 const loadingStatus = ref(false)
 const preselectedModel = ref('')
 const preselectedCompareJob = ref('')
+const preselectedExportJob = ref('')
 
 let statusTimer: number | null = null
 
@@ -89,6 +90,12 @@ function handleCompareJob(jobId: string) {
   navigate('compare', { query: { job: jobId } })
 }
 
+function handleExportJob(jobId: string) {
+  preselectedExportJob.value = jobId
+  navigate('exports', { query: { job: jobId } })
+  void loadJobs()
+}
+
 function handleCompareJobSelect(jobId: string) {
   preselectedCompareJob.value = jobId
   navigate('compare', { replace: true, query: { job: jobId } })
@@ -118,7 +125,10 @@ watch(
 watch(
   () => queryJob.value,
   (val) => {
-    if (val) preselectedCompareJob.value = val
+    if (val) {
+      preselectedCompareJob.value = val
+      preselectedExportJob.value = val
+    }
   },
   { immediate: true },
 )
@@ -271,6 +281,7 @@ onUnmounted(() => {
           :jobs="jobs"
           @changed="loadJobs(); loadStatus()"
           @compare-job="handleCompareJob"
+          @export-job="handleExportJob"
         />
         <ComparePanel
           v-else-if="activeTab === 'compare'"
@@ -283,6 +294,7 @@ onUnmounted(() => {
         <ExportPanel
           v-else-if="activeTab === 'exports'"
           :jobs="jobs"
+          :preselected-job-id="preselectedExportJob"
           @go-workbench="navigate('workbench')"
         />
         <DatasetPanel

@@ -68,6 +68,8 @@ type TrainJob struct {
 	ModelName       string           `json:"modelName"`
 	ModelPath       string           `json:"modelPath"`
 	DatasetID       string           `json:"datasetId"`
+	DatasetIDsJSON  string           `json:"-"`
+	DatasetIDs      []string         `json:"datasetIds"`
 	DatasetName     string           `json:"datasetName"`
 	Stage                string           `json:"stage"`
 	FinetuningType       string           `json:"finetuningType"`

@@ -31,7 +31,9 @@ func TestRouteRegistrationNoConflict(t *testing.T) {
 				controller.NewExportController(nil),
 				controller.NewCompareController(nil),
 			)
+			authed.GET("/datasets/{id}/download", controller.NewDatasetDownloadHandler(nil))
 			authed.GET("/jobs/{id}/artifacts/download", controller.NewJobDownloadHandler(nil))
+			authed.GET("/jobs/{id}/artifacts/archive", controller.NewJobArchiveHandler(nil))
 			authed.GET("/exports/{id}/artifacts/download", controller.NewExportDownloadHandler(nil))
 		})
 	})
@@ -48,10 +50,13 @@ func TestRouteRegistrationNoConflict(t *testing.T) {
 		seen[key] = r.Handler.Name
 	}
 	for _, required := range []string{
+		"POST:/api/v1/datasets/merge",
+		"GET:/api/v1/datasets/{id}/download",
 		"GET:/api/v1/exports",
 		"POST:/api/v1/exports",
 		"GET:/api/v1/exports/{id}/artifacts/download",
 		"GET:/api/v1/jobs/{id}/artifacts/download",
+		"GET:/api/v1/jobs/{id}/artifacts/archive",
 		"GET:/api/v1/compare/status",
 		"POST:/api/v1/compare/run",
 	} {

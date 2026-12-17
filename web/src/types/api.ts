@@ -40,6 +40,7 @@ export interface TrainJob {
   modelName: string
   modelPath: string
   datasetId: string
+  datasetIds?: string[]
   datasetName: string
   stage: string
   finetuningType: string

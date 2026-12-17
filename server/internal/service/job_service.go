@@ -29,6 +29,7 @@ type CreateJobInput struct {
 	Name           string
 	ModelName      string
 	DatasetID      string
+	DatasetIDs     []string
 	Stage          string
 	FinetuningType string
 	Template       string
@@ -68,7 +69,8 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 	if !ok {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选底座模型不存在或缺少 config.json")
 	}
-	ds, err := s.datasets.GetForUser(ctx, userID, in.DatasetID)
+	datasetIDs := mergeJobDatasetIDs(in.DatasetID, in.DatasetIDs)
+	datasets, isPT, err := s.resolveJobDatasets(ctx, userID, datasetIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +78,7 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 	hp := normalizeHyperparams(in.Hyperparams)
 	stage := strings.ToLower(strings.TrimSpace(in.Stage))
 	if stage == "" {
-		if ds.Format == "text" {
+		if isPT {
 			stage = "pt"
 		} else {
 			stage = "sft"
@@ -85,10 +87,10 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 	if stage != "sft" && stage != "pt" {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "训练阶段仅支持 sft（指令微调）或 pt（增量预训练）")
 	}
-	if stage == "sft" && ds.Format == "text" {
+	if stage == "sft" && isPT {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选数据集是纯文本（text）格式，请将训练模式切换为 PT（增量预训练）")
 	}
-	if stage == "pt" && ds.Format != "text" {
+	if stage == "pt" && !isPT {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "所选数据集是对话/指令格式，请将训练模式切换为 SFT（指令微调）")
 	}
 
@@ -142,8 +144,9 @@ func (s *JobService) CreateAndStart(ctx context.Context, userID int64, in Create
 		Name:           jobName,
 		ModelName:      in.ModelName,
 		ModelPath:      modelPath,
-		DatasetID:      ds.ID,
-		DatasetName:    ds.Name,
+		DatasetID:      datasets[0].ID,
+		DatasetIDs:     datasetIDs,
+		DatasetName:    formatJobDatasetName(datasets),
 		Stage:          stage,
 		FinetuningType: ftType,
 		Template:       tmpl,
@@ -183,8 +186,8 @@ func (s *JobService) ResumeForUser(ctx context.Context, userID int64, jobID stri
 	if _, ok := s.models.ResolveModelPath(job.ModelName); !ok {
 		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "原底座模型已不存在或缺少 config.json，无法继续训练")
 	}
-	if _, err = s.datasets.GetForUser(ctx, userID, job.DatasetID); err != nil {
-		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "原训练数据集已被删除，无法继续训练")
+	if _, _, err = s.resolveJobDatasets(ctx, userID, mergeJobDatasetIDs(job.DatasetID, job.DatasetIDs)); err != nil {
+		return nil, gerror.NewCode(gcode.CodeInvalidParameter, "原训练数据集已被删除或不可用，无法继续训练")
 	}
 
 	requeued, err := s.jobs.RequeueForResume(ctx, job.ID, userID)
@@ -460,9 +463,10 @@ func (s *JobService) dispatchJobLocked(ctx context.Context, job *model.TrainJob)
 		failQueued("底座模型不存在或缺少 config.json，无法启动排队任务")
 		return
 	}
-	ds, err := s.datasets.GetForUser(ctx, job.UserID, job.DatasetID)
+	jobDatasetIDs := mergeJobDatasetIDs(job.DatasetID, job.DatasetIDs)
+	datasets, _, err := s.resolveJobDatasets(ctx, job.UserID, jobDatasetIDs)
 	if err != nil {
-		failQueued("训练数据集已不存在或无权访问，无法启动排队任务")
+		failQueued("训练数据集已不存在或无权访问，无法启动排队任务: " + err.Error())
 		return
 	}
 
@@ -476,12 +480,21 @@ func (s *JobService) dispatchJobLocked(ctx context.Context, job *model.TrainJob)
 		resumeOutputRelDir = prevJob.OutputRelDir
 	}
 
+	dsSpecs := make([]trainerclient.DatasetSpec, 0, len(datasets))
+	for _, item := range datasets {
+		dsSpecs = append(dsSpecs, trainerclient.DatasetSpec{
+			RelPath: item.RelPath,
+			Format:  item.Format,
+		})
+	}
+
 	startReq := trainerclient.StartJobRequest{
 		JobID:                job.ID,
 		UserID:               job.UserID,
 		ModelPath:            modelPath,
-		DatasetRelPath:       ds.RelPath,
-		DatasetFormat:        ds.Format,
+		DatasetRelPath:       datasets[0].RelPath,
+		DatasetFormat:        datasets[0].Format,
+		Datasets:             dsSpecs,
 		OutputRelDir:         job.OutputRelDir,
 		LogRelPath:           job.LogRelPath,
 		Stage:                job.Stage,
@@ -614,4 +627,64 @@ func normalizeHyperparams(in model.TrainHyperparams) model.TrainHyperparams {
 		in.WarmupRatio = def.WarmupRatio
 	}
 	return in
+}
+
+func mergeJobDatasetIDs(primary string, list []string) []string {
+	merged := make([]string, 0, len(list)+1)
+	merged = append(merged, list...)
+	if strings.TrimSpace(primary) != "" {
+		merged = append(merged, primary)
+	}
+	return dedupeNonEmptyStrings(merged)
+}
+
+func (s *JobService) resolveJobDatasets(ctx context.Context, userID int64, ids []string) ([]*model.Dataset, bool, error) {
+	if len(ids) == 0 {
+		return nil, false, gerror.NewCode(gcode.CodeInvalidParameter, "请至少选择一个训练数据集")
+	}
+	items := make([]*model.Dataset, 0, len(ids))
+	for _, id := range ids {
+		ds, err := s.datasets.GetForUser(ctx, userID, id)
+		if err != nil {
+			return nil, false, err
+		}
+		items = append(items, ds)
+	}
+	isPT := items[0].Format == "text"
+	for _, ds := range items[1:] {
+		if (ds.Format == "text") != isPT {
+			return nil, false, gerror.NewCode(
+				gcode.CodeInvalidParameter,
+				"单次训练不支持混选 PT（纯文本）与 SFT（对话/指令）数据集，请仅勾选同阶段数据集",
+			)
+		}
+	}
+	return items, isPT, nil
+}
+
+func formatJobDatasetName(datasets []*model.Dataset) string {
+	if len(datasets) == 0 {
+		return ""
+	}
+	if len(datasets) == 1 {
+		return truncateRunes(datasets[0].Name, 120)
+	}
+	names := make([]string, 0, len(datasets))
+	for _, ds := range datasets {
+		names = append(names, ds.Name)
+	}
+	joined := strings.Join(names, " + ")
+	if len([]rune(joined)) <= 120 {
+		return joined
+	}
+	prefix := truncateRunes(datasets[0].Name, 80)
+	return fmt.Sprintf("%s 等 %d 份数据集", prefix, len(datasets))
+}
+
+func truncateRunes(s string, maxLen int) string {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) <= maxLen {
+		return string(runes)
+	}
+	return string(runes[:maxLen])
 }

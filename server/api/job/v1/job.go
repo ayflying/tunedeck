@@ -18,7 +18,8 @@ type CreateJobReq struct {
 	g.Meta         `path:"/jobs" method:"post" tags:"训练任务" summary:"创建并启动新的模型微调任务"`
 	Name           string                 `json:"name" v:"max-length:128#任务名称最多 128 字"`
 	ModelName      string                 `json:"modelName" v:"required#请选择底座模型"`
-	DatasetID      string                 `json:"datasetId" v:"required#请选择训练数据集"`
+	DatasetID      string                 `json:"datasetId" dc:"单个训练数据集 ID（兼容旧客户端）"`
+	DatasetIDs     []string               `json:"datasetIds" dc:"多选联合训练数据集 ID 列表（同阶段可多选）"`
 	Stage          string                 `json:"stage" d:"sft"`
 	FinetuningType string                 `json:"finetuningType" d:"lora"`
 	Template       string                 `json:"template"`
