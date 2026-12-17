@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { datasetApi, jobApi, systemApi } from '@/api/endpoints'
+import ArtifactListPanel from '@/components/ArtifactListPanel.vue'
 import AuthGate from '@/components/AuthGate.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import ComparePanel from '@/components/ComparePanel.vue'
 import DashboardPanel from '@/components/DashboardPanel.vue'
 import DatasetPanel from '@/components/DatasetPanel.vue'
-import ExportPanel from '@/components/ExportPanel.vue'
 import GpuStatusBar from '@/components/GpuStatusBar.vue'
 import JobFormView from '@/components/JobFormView.vue'
 import JobListPanel from '@/components/JobListPanel.vue'
@@ -23,6 +23,7 @@ const {
   queryAction,
   queryEdit,
   queryInspect,
+  queryFrom,
   navigate,
   syncForAuth,
   tabToPath,
@@ -157,9 +158,19 @@ function handleSelectModelForTrain(model: BaseModel) {
   openCreateJob(model.name)
 }
 
-function handleCompareJob(jobId: string) {
+function handleCompareJob(jobId: string, from: 'jobs' | 'exports' = 'jobs') {
   preselectedCompareJob.value = jobId
-  navigate('compare', { query: { job: jobId } })
+  navigate('compare', { query: { job: jobId, from } })
+}
+
+function handleCompareBack() {
+  if (queryFrom.value === 'exports') {
+    navigate('exports')
+    void loadJobs()
+    return
+  }
+  navigate('jobs')
+  void loadJobs()
 }
 
 function handleExportJob(jobId: string) {
@@ -170,7 +181,9 @@ function handleExportJob(jobId: string) {
 
 function handleCompareJobSelect(jobId: string) {
   preselectedCompareJob.value = jobId
-  navigate('compare', { replace: true, query: { job: jobId } })
+  const query: Record<string, string> = { job: jobId }
+  if (queryFrom.value) query.from = queryFrom.value
+  navigate('compare', { replace: true, query })
 }
 
 function onNavClick(event: MouseEvent, tab: TabKey) {
@@ -267,27 +280,19 @@ onUnmounted(() => {
         <a
           :href="tabToPath('jobs')"
           class="nav-item"
-          :class="{ active: activeTab === 'jobs' }"
+          :class="{ active: activeTab === 'jobs' || (activeTab === 'compare' && queryFrom !== 'exports') }"
           @click="onNavClick($event, 'jobs')"
         >
           训练任务
           <span class="nav-count mono">{{ jobs.length }}</span>
         </a>
         <a
-          :href="tabToPath('compare')"
-          class="nav-item"
-          :class="{ active: activeTab === 'compare' }"
-          @click="onNavClick($event, 'compare')"
-        >
-          效果对比
-        </a>
-        <a
           :href="tabToPath('exports')"
           class="nav-item"
-          :class="{ active: activeTab === 'exports' }"
+          :class="{ active: activeTab === 'exports' || (activeTab === 'compare' && queryFrom === 'exports') }"
           @click="onNavClick($event, 'exports')"
         >
-          融合导出
+          产物列表
         </a>
         <a
           :href="tabToPath('datasets')"
@@ -358,7 +363,7 @@ onUnmounted(() => {
           @changed="loadJobs(); loadStatus()"
           @create-job="openCreateJob()"
           @edit-job="openEditJob"
-          @compare-job="handleCompareJob"
+          @compare-job="handleCompareJob($event, 'jobs')"
           @export-job="handleExportJob"
           @clear-inspect="navigate('jobs', { replace: true })"
         />
@@ -367,14 +372,19 @@ onUnmounted(() => {
           :jobs="jobs"
           :preselected-job-id="preselectedCompareJob"
           :trainer-health="trainerHealth"
+          :back-label="queryFrom === 'exports' ? '返回产物列表' : '返回任务列表'"
           @go-workbench="openCreateJob()"
           @select-job="handleCompareJobSelect"
+          @back="handleCompareBack"
         />
-        <ExportPanel
+        <ArtifactListPanel
           v-else-if="activeTab === 'exports'"
           :jobs="jobs"
           :preselected-job-id="preselectedExportJob"
-          @go-workbench="openCreateJob()"
+          @changed="loadJobs()"
+          @compare-job="handleCompareJob($event, 'exports')"
+          @create-job="openCreateJob()"
+          @clear-preselect="preselectedExportJob = ''; navigate('exports', { replace: true })"
         />
         <DatasetPanel
           v-else-if="activeTab === 'datasets'"

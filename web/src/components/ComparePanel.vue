@@ -28,11 +28,13 @@ const props = defineProps<{
   jobs: TrainJob[]
   preselectedJobId?: string
   trainerHealth: TrainerHealth | null
+  backLabel?: string
 }>()
 
 const emit = defineEmits<{
   goWorkbench: []
   selectJob: [jobId: string]
+  back: []
 }>()
 
 const succeededJobs = computed(() => props.jobs.filter((j) => j.status === 'succeeded'))
@@ -301,11 +303,16 @@ onUnmounted(() => {
     <!-- 顶部配置与显存缓存栏 -->
     <section class="panel section-box">
       <div class="section-head">
-        <div>
-          <h2>微调效果对比（支持多轮长对话上下文）</h2>
-          <p class="desc">
-            左右双通道各自独立维护多轮对话历史：原版顺着原版的剧情续写，微调版顺着微调版的剧情续写，方便深度检验长上下文记忆、文风一致性与防复读效果。
-          </p>
+        <div class="head-left">
+          <button type="button" class="btn btn-sm" @click="emit('back')">
+            ← {{ backLabel || '返回' }}
+          </button>
+          <div>
+            <h2>微调效果对比（支持多轮长对话上下文）</h2>
+            <p class="desc">
+              左右双通道各自独立维护多轮对话历史：原版顺着原版的剧情续写，微调版顺着微调版的剧情续写，方便深度检验长上下文记忆、文风一致性与防复读效果。
+            </p>
+          </div>
         </div>
 
         <div class="cache-actions">
@@ -673,6 +680,15 @@ onUnmounted(() => {
   gap: 16px;
   flex-wrap: wrap;
   margin-bottom: 14px;
+}
+
+.head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
 }
 
 .section-head h2 {

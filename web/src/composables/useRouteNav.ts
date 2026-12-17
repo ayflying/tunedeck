@@ -11,7 +11,7 @@ const ROUTES: Record<TabKey, RouteDef> = {
   dashboard: { path: '/dashboard', title: '仪表盘 · TuneDeck' },
   jobs: { path: '/jobs', title: '训练任务 · TuneDeck' },
   compare: { path: '/compare', title: '效果对比 · TuneDeck' },
-  exports: { path: '/exports', title: '融合导出 · TuneDeck' },
+  exports: { path: '/exports', title: '产物列表 · TuneDeck' },
   datasets: { path: '/datasets', title: '我的数据集 · TuneDeck' },
   models: { path: '/models', title: '底座模型 · TuneDeck' },
 }
@@ -23,6 +23,7 @@ const PATH_TO_TAB: Record<string, TabKey> = {
   '/jobs': 'jobs',
   '/compare': 'compare',
   '/exports': 'exports',
+  '/artifacts': 'exports',
   '/datasets': 'datasets',
   '/models': 'models',
 }
@@ -34,11 +35,13 @@ function extractKnownQuery(params: URLSearchParams, pathname = ''): Record<strin
   const action = params.get('action') || (pathname.replace(/\/+$/, '') === '/workbench' ? 'new' : '')
   const edit = params.get('edit') || ''
   const inspect = params.get('inspect') || ''
+  const from = params.get('from') || ''
   if (model) out.model = model
   if (job) out.job = job
   if (action) out.action = action
   if (edit) out.edit = edit
   if (inspect) out.inspect = inspect
+  if (from) out.from = from
   return Object.keys(out).length > 0 ? out : undefined
 }
 
@@ -74,6 +77,7 @@ export function useRouteNav() {
   )
   const queryEdit = ref(initialParams.get('edit') || '')
   const queryInspect = ref(initialParams.get('inspect') || '')
+  const queryFrom = ref(initialParams.get('from') || '')
   const pendingRedirect = ref('')
 
   function applyTitle(tab: TabKey | 'login') {
@@ -104,6 +108,7 @@ export function useRouteNav() {
     queryAction.value = options.query?.action || ''
     queryEdit.value = options.query?.edit || ''
     queryInspect.value = options.query?.inspect || ''
+    queryFrom.value = options.query?.from || ''
     applyTitle(tab)
   }
 
@@ -152,6 +157,7 @@ export function useRouteNav() {
         params.get('action') || (window.location.pathname.replace(/\/+$/, '') === '/workbench' ? 'new' : '')
       queryEdit.value = params.get('edit') || ''
       queryInspect.value = params.get('inspect') || ''
+      queryFrom.value = params.get('from') || ''
       applyTitle(resolved)
     }
   }
@@ -171,6 +177,7 @@ export function useRouteNav() {
     queryAction,
     queryEdit,
     queryInspect,
+    queryFrom,
     navigate,
     syncForAuth,
     tabToPath,
