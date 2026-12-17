@@ -298,13 +298,20 @@ func collectFromGitRepo(
 	}
 	defer os.RemoveAll(tmpDir)
 
-	cloneCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
+	cloneCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	// 仅抓取快照时 --depth 1 提速；需要提交历史时拉取最近 maxCommits+20 条（预留过滤 merge 提交的余量）。
+	// 仅抓取快照时 --depth 1 提速；需要提交历史时按目标条数附加约 20% 深度余量（用于跳过 merge 与锁文件提交）。
 	cloneDepth := "1"
 	if mode == GitModeCommits || mode == GitModeBoth {
-		cloneDepth = fmt.Sprintf("%d", maxCommits+20)
+		margin := maxCommits / 5
+		if margin < 50 {
+			margin = 50
+		}
+		if margin > 500 {
+			margin = 500
+		}
+		cloneDepth = fmt.Sprintf("%d", maxCommits+margin)
 	}
 	args := []string{"clone", "--depth", cloneDepth, "--single-branch"}
 	if cleanBranch != "" {

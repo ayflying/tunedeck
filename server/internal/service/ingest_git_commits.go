@@ -19,7 +19,7 @@ const (
 	GitModeBoth     = "both"     // 当前源码快照 + 最近提交历史一起抓取
 
 	defaultGitMaxCommits    = 200
-	maxGitCommitsLimit      = 500
+	maxGitCommitsLimit      = 5000 // 放宽大仓库提交挖掘上限，支持自定义填写如 600~1500 乃至 5000 条提交
 	maxFilesPerCommit       = 15 // 单次改动超过 15 个有效文件多为初始化或批量格式化，自动跳过
 	maxDiffBytesPerCommit   = 12 * 1024
 	minDiffBytesPerCommit   = 24

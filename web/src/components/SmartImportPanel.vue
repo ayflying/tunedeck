@@ -167,6 +167,14 @@ async function handleAnalyze() {
     errorMsg.value = '使用令牌认证时，请填写私有仓库访问令牌'
     return
   }
+  if (sourceType.value === 'git' && form.gitMode !== 'snapshot') {
+    const rawCommits = Number(form.gitMaxCommits)
+    if (!Number.isFinite(rawCommits) || rawCommits < 10 || rawCommits > 5000) {
+      errorMsg.value = '最多挖掘最近提交条数需为 10~5000 之间的整数（例如 600、1000、1500）'
+      return
+    }
+    form.gitMaxCommits = Math.floor(rawCommits)
+  }
   if (sourceType.value === 'urls' && !form.webUrls.trim()) {
     errorMsg.value = '请至少填写一个网页链接'
     return
@@ -580,13 +588,28 @@ onUnmounted(() => {
             </select>
           </div>
           <div v-if="form.gitMode !== 'snapshot'">
-            <label class="field-label" for="ing-git-max">最多挖掘最近提交条数（自动跳过合并与锁文件提交）</label>
-            <select id="ing-git-max" v-model.number="form.gitMaxCommits" class="select mono">
-              <option :value="50">最近 50 条提交</option>
-              <option :value="100">最近 100 条提交</option>
-              <option :value="200">最近 200 条提交（推荐）</option>
-              <option :value="500">最近 500 条提交</option>
-            </select>
+            <label class="field-label" for="ing-git-max">
+              最多挖掘最近提交条数（自动跳过合并与锁文件提交，可自由填写 10~5000）
+            </label>
+            <input
+              id="ing-git-max"
+              v-model.number="form.gitMaxCommits"
+              type="number"
+              min="10"
+              max="5000"
+              step="50"
+              list="git-max-commit-presets"
+              class="input mono"
+              placeholder="例如 600、1000、1500（范围 10~5000）"
+            />
+            <datalist id="git-max-commit-presets">
+              <option value="200" />
+              <option value="500" />
+              <option value="800" />
+              <option value="1000" />
+              <option value="1500" />
+              <option value="3000" />
+            </datalist>
           </div>
           <div v-else>
             <label class="field-label" for="ing-git-name">数据集名称（选填）</label>
@@ -710,10 +733,9 @@ onUnmounted(() => {
         {{ analysis.truncationNotice }}
       </div>
 
-      <div v-if="effectiveAiCalls > 500" class="alert-warn">
-        提醒：当前 SFT 预计调用 AI <strong>{{ effectiveAiCalls }}</strong> 次（预计耗时
-        <strong>{{ formatDurationHint(effectiveAiSeconds) }}</strong>），建议将下方「SFT 最大处理切片数」控制在
-        200~500 块以快速生成核心问答集，同时用 PT 全量吃透仓库源码。
+      <div v-if="effectiveAiCalls > 2000" class="alert-warn">
+        提示：当前 SFT 预计调用 AI <strong>{{ effectiveAiCalls }}</strong> 次（预计耗时
+        <strong>{{ formatDurationHint(effectiveAiSeconds) }}</strong>），队列支持断点续跑与重启不丢进度；如需控制单次耗时，可在下方按需填写切片上限。
       </div>
 
       <div class="reason-banner">
@@ -801,7 +823,7 @@ onUnmounted(() => {
             {{
               editStage === 'pt'
                 ? `最大处理切片数（留空或 0 表示全量 ${ptPoolCount} 块）`
-                : `SFT 最大处理切片数（留空或 0 表示全部 ${sftPoolCount} 块，推荐 200~500）`
+                : `SFT 最大处理切片数（留空或 0 表示全部 ${sftPoolCount} 块，默认不限制）`
             }}
           </label>
           <input
@@ -809,9 +831,8 @@ onUnmounted(() => {
             v-model="editMaxChunks"
             type="number"
             min="0"
-            :max="editStage === 'pt' ? ptPoolCount : sftPoolCount"
             class="input mono"
-            placeholder="留空 = 不限制（处理全量）"
+            placeholder="留空 = 不限制（提取全部切片）"
           />
         </div>
         <div v-if="editStage !== 'pt'">

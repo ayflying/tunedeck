@@ -5,12 +5,6 @@ import (
 	"strings"
 )
 
-const (
-	// 对于大体积代码/文档仓库，非 Commit 来源的 SFT 默认精选 200 块（约 400 条核心样本，耗时约 6 分钟），
-	// 既能充分覆盖各业务模块，又防止数万切片误触发十几个小时的 AI 全量调用。
-	defaultRecommendedSftChunks = 200
-)
-
 // splitChunksForDualMode 按内容性质自动拆分适合 PT 与 SFT 的切片池：
 // - PT 池：所有非 Commit 的原始源码、文档、网页片段（若全部是 Commit 则兜底复用全部）；
 // - SFT 池：若存在 Git Commit 提交历史，则 SFT 池专取高质量 Commit 片段（避免对静态源码硬编问答），否则复用全部源码/文档片段。
@@ -100,21 +94,9 @@ func canUseBothMode(chunks []SourceChunk, commitCount int, isDirectStandard bool
 	return commitCount == 0
 }
 
-// computeDefaultSftMaxChunks 计算推荐的默认 SFT 最大切片数（0 表示全量处理无需限额）。
-func computeDefaultSftMaxChunks(stage string, sftPool []SourceChunk, commitCount int, useAI, isDirectStandard bool) int {
-	if stage == "pt" || isDirectStandard {
-		return 0
-	}
-	if commitCount > 0 {
-		// Git 提交记录本身已在采集阶段按 gitMaxCommits（默认 200）控量，直接全量处理即可。
-		return 0
-	}
-	if !useAI {
-		return 0
-	}
-	if len(sftPool) > defaultRecommendedSftChunks {
-		return defaultRecommendedSftChunks
-	}
+// computeDefaultSftMaxChunks 计算推荐的默认 SFT 最大切片数（0 表示全量不限制）。
+// 默认不自动截断用户的 SFT 提取池，避免大仓库学习不充分；用户如需控速可在确认页手动填写上限。
+func computeDefaultSftMaxChunks(_ string, _ []SourceChunk, _ int, _, _ bool) int {
 	return 0
 }
 

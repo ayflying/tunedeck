@@ -127,3 +127,16 @@ func TestSelectRepresentativeSFTChunksEvenCoverage(t *testing.T) {
 		t.Fatalf("均匀抽样应覆盖仓库末尾模块，实际最后一块为: %s", picked[len(picked)-1].SourcePath)
 	}
 }
+
+func TestGitMaxCommitsAndUnlimitedDefaultSFT(t *testing.T) {
+	if got := normalizeGitMaxCommits(1500); got != 1500 {
+		t.Fatalf("期望支持自定义 1500 条提交挖掘，实际被截断为: %d", got)
+	}
+	if got := normalizeGitMaxCommits(6000); got != maxGitCommitsLimit {
+		t.Fatalf("超出最大上限应平滑钳位到 %d，实际: %d", maxGitCommitsLimit, got)
+	}
+	pool := make([]SourceChunk, 1200)
+	if got := computeDefaultSftMaxChunks("both", pool, 0, true, false); got != 0 {
+		t.Fatalf("默认不应自动截断 SFT 切片池，期望 0，实际: %d", got)
+	}
+}
