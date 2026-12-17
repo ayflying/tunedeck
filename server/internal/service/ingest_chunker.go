@@ -6,7 +6,8 @@ import (
 )
 
 const (
-	defaultChunkTargetChars = 2800
+	// 5200 字符约等于 150~220 行代码，既保留完整类/模块上下文，又能将大仓库切片数降低近一半。
+	defaultChunkTargetChars = 5200
 )
 
 // SourceChunk 表示切分后的单个可训练/可合成文本块，保留来源路径上下文。

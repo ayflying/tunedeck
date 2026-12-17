@@ -12,6 +12,7 @@ import type {
   GitCollectMode,
   IngestAnalysis,
   IngestSourceType,
+  IngestStageMode,
   IngestTask,
   IngestUploadChunkResult,
   IngestUploadInit,
@@ -160,7 +161,7 @@ export const ingestApi = {
   },
   rePreview: (
     sessionId: string,
-    payload: { stage: 'sft' | 'pt'; instruction: string; systemPrompt: string; useAi?: boolean },
+    payload: { stage: IngestStageMode; instruction: string; systemPrompt: string; useAi?: boolean },
   ) =>
     request<{ analysis: IngestAnalysis }>(
       `/datasets/ingest/${encodeURIComponent(sessionId)}/preview`,
@@ -173,17 +174,20 @@ export const ingestApi = {
     sessionId: string,
     payload: {
       name: string
-      stage: 'sft' | 'pt'
+      stage: IngestStageMode
       instruction: string
       systemPrompt: string
       useAi?: boolean
       maxChunks?: number
     },
   ) =>
-    request<{ task: IngestTask }>(`/datasets/ingest/${encodeURIComponent(sessionId)}/convert`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    request<{ task: IngestTask; tasks?: IngestTask[] }>(
+      `/datasets/ingest/${encodeURIComponent(sessionId)}/convert`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
   listTasks: () => request<{ tasks: IngestTask[] }>('/datasets/ingest/tasks'),
   getTask: (id: string) =>
     request<{ task: IngestTask }>(`/datasets/ingest/tasks/${encodeURIComponent(id)}`),

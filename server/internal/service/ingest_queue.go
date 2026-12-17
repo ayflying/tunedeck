@@ -86,8 +86,20 @@ func (s *IngestService) processPendingOnce(ctx context.Context) {
 	}
 }
 
-// StartConvert 将用户确认后的切片与方案落盘并持久化进入任务队列，支持排队与防重启断点续跑。
+// StartConvert 将用户确认后的方案入队并返回首条任务（兼容单模式调用；both 模式请使用 StartConvertBatch）。
 func (s *IngestService) StartConvert(ctx context.Context, userID int64, sessionID string, in StartConvertInput) (*IngestTaskSnapshot, error) {
+	tasks, err := s.StartConvertBatch(ctx, userID, sessionID, in)
+	if err != nil {
+		return nil, err
+	}
+	snap := tasks[0]
+	return &snap, nil
+}
+
+// StartConvertBatch 将用户确认后的切片与方案落盘并持久化进入任务队列：
+// - 单模式（pt / sft）：创建 1 个转换任务；
+// - 双数据集模式（both）：一次自动拆分为 2 个独立任务（<name>-PT 全量零成本入库 + <name>-SFT 精选或 Commit 问答集）。
+func (s *IngestService) StartConvertBatch(ctx context.Context, userID int64, sessionID string, in StartConvertInput) ([]IngestTaskSnapshot, error) {
 	sess, err := s.getSessionForUser(userID, sessionID)
 	if err != nil {
 		return nil, err
@@ -112,98 +124,161 @@ func (s *IngestService) StartConvert(ctx context.Context, userID int64, sessionI
 		useAI = *in.UseAI
 	}
 
-	selectedChunks := applyChunkLimit(sess.Chunks, in.MaxChunks)
-
-	directNorm, directFmt, directCnt, directPreview, isDirectSFT := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
-	// 若是 SFT 且用户选择了「免 AI 零成本直出」（或未配置 AI 但有 Git Commit 历史），直接由提交记录组装标准 messages。
-	if stage == "sft" && !isDirectSFT && sess.CommitCount > 0 && (!useAI || s.ai == nil || !s.ai.IsConfigured(ctx)) {
-		var buf bytes.Buffer
-		preview := make([]json.RawMessage, 0, 3)
-		cnt := 0
-		for _, ch := range selectedChunks {
-			if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
-				buf.Write(raw)
-				buf.WriteByte('\n')
-				cnt++
-				if len(preview) < 3 {
-					preview = append(preview, raw)
-				}
-			}
-		}
-		if cnt > 0 {
-			directNorm = buf.Bytes()
-			directFmt = "messages"
-			directCnt = cnt
-			directPreview = preview
-			isDirectSFT = true
-		}
-	}
-
-	if stage == "sft" && !isDirectSFT && (s.ai == nil || !s.ai.IsConfigured(ctx)) {
-		return nil, gerror.NewCode(
-			gcode.CodeInvalidOperation,
-			"当前未配置 OpenAI 兼容接口，无法将原始资料自动改写为 SFT 对话数据；请先配置 AI 接口，或切换为 PT（增量预训练）模式直接零成本生成",
-		)
-	}
-
-	taskID := uuid.NewString()
-	format := "messages"
-	if stage == "pt" {
-		format = "text"
-	} else if isDirectSFT {
-		format = directFmt
-	}
-
-	workRelDir := filepath.ToSlash(filepath.Join("users", fmt.Sprintf("%d", userID), ".ingest", taskID))
-	absWorkDir, err := s.resolveIngestWorkDir(workRelDir)
-	if err != nil {
-		return nil, err
-	}
-	if err = saveIngestChunks(absWorkDir, selectedChunks); err != nil {
-		return nil, err
-	}
-	if isDirectSFT {
-		if err = saveIngestDirectCache(absWorkDir, directNorm, directFmt, directCnt, directPreview); err != nil {
-			return nil, err
-		}
-	}
-
-	chunkSummary := fmt.Sprintf("共 %d 个切片（全量）", len(selectedChunks))
-	if len(selectedChunks) < len(sess.Chunks) {
-		chunkSummary = fmt.Sprintf("已按上限选取前 %d/%d 个切片", len(selectedChunks), len(sess.Chunks))
-	}
-
-	rec := &store.IngestTaskRecord{
-		ID:           taskID,
-		UserID:       userID,
-		SessionID:    sess.ID,
-		Name:         name,
-		SourceType:   sess.SourceType,
-		Stage:        stage,
-		Format:       format,
-		Instruction:  instruction,
-		SystemPrompt: sysPrompt,
-		WorkRelDir:   workRelDir,
-		Status:       "queued",
-		TotalChunks:  len(selectedChunks),
-		Logs: []string{
-			formatIngestLog(fmt.Sprintf("已加入转换队列：目标模式=%s，%s（支持断点续跑与防重启）", strings.ToUpper(stage), chunkSummary)),
-		},
-		CreatedAt: time.Now().UTC(),
-	}
-
 	if s.repo == nil {
 		return nil, gerror.NewCode(gcode.CodeInternalError, "资料转换任务仓库未初始化")
 	}
-	created, err := s.repo.Create(ctx, rec)
-	if err != nil {
-		_ = os.RemoveAll(absWorkDir)
-		return nil, err
+
+	ptChunks, sftPool := splitChunksForDualMode(sess.Chunks)
+	aiReady := s.ai != nil && s.ai.IsConfigured(ctx)
+
+	type enqueuePlan struct {
+		name          string
+		stage         string
+		chunks        []SourceChunk
+		poolTotal     int
+		directNorm    []byte
+		directFmt     string
+		directCnt     int
+		directPreview []json.RawMessage
+		isDirectSFT   bool
+	}
+
+	buildSFTPlan := func(dsName string) (*enqueuePlan, error) {
+		selected := selectRepresentativeSFTChunks(sftPool, in.MaxChunks)
+		directNorm, directFmt, directCnt, directPreview, isDirectSFT := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
+		// 若是 SFT 且用户选择了「免 AI 零成本直出」（或未配置 AI 但有 Git Commit 历史），直接由提交记录组装标准 messages。
+		if !isDirectSFT && sess.CommitCount > 0 && (!useAI || !aiReady) {
+			var buf bytes.Buffer
+			preview := make([]json.RawMessage, 0, 3)
+			cnt := 0
+			for _, ch := range selected {
+				if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
+					buf.Write(raw)
+					buf.WriteByte('\n')
+					cnt++
+					if len(preview) < 3 {
+						preview = append(preview, raw)
+					}
+				}
+			}
+			if cnt > 0 {
+				directNorm = buf.Bytes()
+				directFmt = "messages"
+				directCnt = cnt
+				directPreview = preview
+				isDirectSFT = true
+			}
+		}
+		if !isDirectSFT && !aiReady {
+			return nil, gerror.NewCode(
+				gcode.CodeInvalidOperation,
+				"当前未配置 OpenAI 兼容接口，无法将原始资料自动改写为 SFT 对话数据；请先配置 AI 接口，或切换为 PT（增量预训练）模式直接零成本生成",
+			)
+		}
+		return &enqueuePlan{
+			name:          dsName,
+			stage:         "sft",
+			chunks:        selected,
+			poolTotal:     len(sftPool),
+			directNorm:    directNorm,
+			directFmt:     directFmt,
+			directCnt:     directCnt,
+			directPreview: directPreview,
+			isDirectSFT:   isDirectSFT,
+		}, nil
+	}
+
+	plans := make([]*enqueuePlan, 0, 2)
+	switch stage {
+	case "both":
+		sftPlan, sftErr := buildSFTPlan(name + "-SFT")
+		if sftErr != nil {
+			return nil, sftErr
+		}
+		plans = append(plans,
+			&enqueuePlan{
+				name:      name + "-PT",
+				stage:     "pt",
+				chunks:    ptChunks,
+				poolTotal: len(ptChunks),
+			},
+			sftPlan,
+		)
+	case "pt":
+		selectedPT := applyChunkLimit(ptChunks, in.MaxChunks)
+		plans = append(plans, &enqueuePlan{
+			name:      name,
+			stage:     "pt",
+			chunks:    selectedPT,
+			poolTotal: len(ptChunks),
+		})
+	default:
+		sftPlan, sftErr := buildSFTPlan(name)
+		if sftErr != nil {
+			return nil, sftErr
+		}
+		plans = append(plans, sftPlan)
+	}
+
+	snapshots := make([]IngestTaskSnapshot, 0, len(plans))
+	for _, plan := range plans {
+		taskID := uuid.NewString()
+		format := "messages"
+		if plan.stage == "pt" {
+			format = "text"
+		} else if plan.isDirectSFT {
+			format = plan.directFmt
+		}
+
+		workRelDir := filepath.ToSlash(filepath.Join("users", fmt.Sprintf("%d", userID), ".ingest", taskID))
+		absWorkDir, pathErr := s.resolveIngestWorkDir(workRelDir)
+		if pathErr != nil {
+			return nil, pathErr
+		}
+		if saveErr := saveIngestChunks(absWorkDir, plan.chunks); saveErr != nil {
+			return nil, saveErr
+		}
+		if plan.isDirectSFT {
+			if cacheErr := saveIngestDirectCache(absWorkDir, plan.directNorm, plan.directFmt, plan.directCnt, plan.directPreview); cacheErr != nil {
+				_ = os.RemoveAll(absWorkDir)
+				return nil, cacheErr
+			}
+		}
+
+		chunkSummary := fmt.Sprintf("共 %d 个切片（全量）", len(plan.chunks))
+		if len(plan.chunks) < plan.poolTotal {
+			chunkSummary = fmt.Sprintf("已跨模块精选 %d/%d 个切片", len(plan.chunks), plan.poolTotal)
+		}
+
+		rec := &store.IngestTaskRecord{
+			ID:           taskID,
+			UserID:       userID,
+			SessionID:    sess.ID,
+			Name:         plan.name,
+			SourceType:   sess.SourceType,
+			Stage:        plan.stage,
+			Format:       format,
+			Instruction:  instruction,
+			SystemPrompt: sysPrompt,
+			WorkRelDir:   workRelDir,
+			Status:       "queued",
+			TotalChunks:  len(plan.chunks),
+			Logs: []string{
+				formatIngestLog(fmt.Sprintf("已加入转换队列：目标模式=%s，%s（支持断点续跑与防重启）", strings.ToUpper(plan.stage), chunkSummary)),
+			},
+			CreatedAt: time.Now().UTC(),
+		}
+
+		created, createErr := s.repo.Create(ctx, rec)
+		if createErr != nil {
+			_ = os.RemoveAll(absWorkDir)
+			return nil, createErr
+		}
+		snapshots = append(snapshots, recordToIngestSnapshot(created))
 	}
 
 	s.wakeQueue()
-	snap := recordToIngestSnapshot(created)
-	return &snap, nil
+	return snapshots, nil
 }
 
 // ListTasks 返回当前用户自己的全部持久化资料转换任务（含重启后保留的排队与历史记录）。

@@ -43,30 +43,36 @@ type AnalyzeIngestInput struct {
 
 // IngestAnalysisView 返回给前端的 AI 识别结果与试转预览，允许用户手动纠正后再全量生成。
 type IngestAnalysisView struct {
-	SessionID         string            `json:"sessionId"`
-	Name              string            `json:"name"`
-	SourceType        string            `json:"sourceType"`
-	SourceLabel       string            `json:"sourceLabel"`
-	TotalFiles        int               `json:"totalFiles"`
-	SkippedFiles      int               `json:"skippedFiles"`
-	TruncatedFiles    int               `json:"truncatedFiles"`
-	TruncationNotice  string            `json:"truncationNotice,omitempty"`
-	TotalChars        int               `json:"totalChars"`
-	TotalChunks       int               `json:"totalChunks"`
-	CommitCount       int               `json:"commitCount"`
-	SamplePaths       []string          `json:"samplePaths"`
-	DominantKind      string            `json:"dominantKind"`
-	AIUsed            bool              `json:"aiUsed"`
-	UseAI             bool              `json:"useAi"`
-	SupportsDirectSFT bool              `json:"supportsDirectSft"`
-	RecommendedStage  string            `json:"recommendedStage"` // sft / pt
-	Reason            string            `json:"reason"`
-	SystemPrompt      string            `json:"systemPrompt"`
-	Instruction       string            `json:"instruction"`
-	EstimatedSamples  int               `json:"estimatedSamples"`
-	EstimatedAICalls  int               `json:"estimatedAiCalls"`
-	PreviewSamples    []json.RawMessage `json:"previewSamples"`
-	PreviewWarning    string            `json:"previewWarning,omitempty"`
+	SessionID           string            `json:"sessionId"`
+	Name                string            `json:"name"`
+	SourceType          string            `json:"sourceType"`
+	SourceLabel         string            `json:"sourceLabel"`
+	TotalFiles          int               `json:"totalFiles"`
+	SkippedFiles        int               `json:"skippedFiles"`
+	TruncatedFiles      int               `json:"truncatedFiles"`
+	TruncationNotice    string            `json:"truncationNotice,omitempty"`
+	TotalChars          int               `json:"totalChars"`
+	TotalChunks         int               `json:"totalChunks"`
+	PtChunkCount        int               `json:"ptChunkCount"`
+	SftChunkCount       int               `json:"sftChunkCount"`
+	DefaultSftMaxChunks int               `json:"defaultSftMaxChunks"`
+	CommitCount         int               `json:"commitCount"`
+	SamplePaths         []string          `json:"samplePaths"`
+	DominantKind        string            `json:"dominantKind"`
+	AIUsed              bool              `json:"aiUsed"`
+	UseAI               bool              `json:"useAi"`
+	SupportsDirectSFT   bool              `json:"supportsDirectSft"`
+	SupportsBoth        bool              `json:"supportsBoth"`
+	RecommendedStage    string            `json:"recommendedStage"` // both / sft / pt
+	Reason              string            `json:"reason"`
+	SystemPrompt        string            `json:"systemPrompt"`
+	Instruction         string            `json:"instruction"`
+	EstimatedSamples    int               `json:"estimatedSamples"`
+	EstimatedAICalls    int               `json:"estimatedAiCalls"`
+	EstimatedAISeconds  int               `json:"estimatedAiSeconds"`
+	PreviewSamples      []json.RawMessage `json:"previewSamples"`
+	PtPreviewSamples    []json.RawMessage `json:"ptPreviewSamples,omitempty"`
+	PreviewWarning      string            `json:"previewWarning,omitempty"`
 }
 
 // RePreviewInput 表示用户在界面上手动纠正模式、修改提示词或说明后重新试转预览的参数。
@@ -277,11 +283,11 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 	s.sessions[session.ID] = session
 	s.mu.Unlock()
 
-	previews, warning := s.buildPreviewSamples(ctx, session, stage, instruction, sysPrompt, useAI)
-	return s.toAnalysisView(session, stage, reason, sysPrompt, instruction, aiUsed, useAI, previews, warning), nil
+	previews, ptPreviews, warning := s.buildPreviewSamples(ctx, session, stage, instruction, sysPrompt, useAI)
+	return s.toAnalysisView(session, stage, reason, sysPrompt, instruction, aiUsed, useAI, previews, ptPreviews, warning), nil
 }
 
-// RePreview 允许用户手动纠正训练模式（SFT <-> PT）、切换 AI 润色/免 AI 直出或修改要求，立即重新试转 3 条预览。
+// RePreview 允许用户手动纠正训练模式（Both / SFT / PT）、切换 AI 润色/免 AI 直出或修改要求，立即重新试转预览。
 func (s *IngestService) RePreview(ctx context.Context, userID int64, sessionID string, in RePreviewInput) (*IngestAnalysisView, error) {
 	sess, err := s.getSessionForUser(userID, sessionID)
 	if err != nil {
@@ -306,17 +312,20 @@ func (s *IngestService) RePreview(ctx context.Context, userID int64, sessionID s
 	sess.UseAI = useAI
 	s.mu.Unlock()
 
-	previews, warning := s.buildPreviewSamples(ctx, sess, stage, instruction, sysPrompt, useAI)
-	reason := "已按你的手动选择调整训练模式与预览效果，确认无误后可点击开始全量生成。"
-	if stage == "pt" {
+	previews, ptPreviews, warning := s.buildPreviewSamples(ctx, sess, stage, instruction, sysPrompt, useAI)
+	reason := "已按你的手动选择调整训练模式与预览效果，确认无误后可点击开始生成。"
+	if stage == "both" {
+		reason = "当前为双数据集模式（PT + SFT）：一次提交自动拆分生成「PT 全量知识库」与「SFT 精选问答集」两份独立数据集，便于先 PT 灌库再接续 SFT 微调。"
+	} else if stage == "pt" {
 		reason = "当前为 PT（增量预训练）模式：完整保留原文与文件路径头，零 Token 消耗、秒级生成。"
 	} else if !useAI && sess.CommitCount > 0 {
 		reason = fmt.Sprintf("当前为 SFT 免 AI 直出模式：直接将 %d 条 Git 提交说明与代码 Diff 转为标准对话微调样本，零 Token 消耗、秒级入库。", sess.CommitCount)
 	}
-	return s.toAnalysisView(sess, stage, reason, sysPrompt, instruction, s.ai != nil && s.ai.IsConfigured(ctx), useAI, previews, warning), nil
+	return s.toAnalysisView(sess, stage, reason, sysPrompt, instruction, s.ai != nil && s.ai.IsConfigured(ctx), useAI, previews, ptPreviews, warning), nil
 }
 
-// classifyWithFallback 优先识别 Git 提交历史或调用 AI 判断 SFT/PT；未配置 AI 时使用本地规则降级。
+// classifyWithFallback 结合资料结构与 AI 判断最适合的模式：
+// both（同时拆分 PT + SFT 双数据集）/ sft（仅指令问答）/ pt（仅增量预训练）；未配置 AI 时使用本地规则降级。
 func (s *IngestService) classifyWithFallback(
 	ctx context.Context,
 	summary *CollectSummary,
@@ -324,24 +333,35 @@ func (s *IngestService) classifyWithFallback(
 	commitCount int,
 	instruction string,
 ) (stage, reason, sysPrompt string, aiUsed bool) {
-	// 如果本身已经是标准对话/指令数据集且用户没要求特别改写，直接识别为 SFT 免调 AI。
+	// 1. 本身已是标准对话/指令数据集且未要求改写 -> 直接免 AI 走 SFT。
 	if _, fmtName, _, _, ok := tryDetectDirectStandardSFT(summary.Docs, instruction); ok {
 		return "sft", fmt.Sprintf("检测到上传内容已是标准 %s 训练格式，可直接用于 SFT（指令微调），无需额外消耗 AI Token。", fmtName), "", false
 	}
 
-	// 采集内容以 Git 提交历史为主时，天然属于「需求 -> 代码改动」的 SFT 任务微调数据，不应错判为 PT。
-	if commitCount > 0 && (summary.DominantKind == "commit" || commitCount*2 >= len(chunks)) {
-		if s.ai != nil && s.ai.IsConfigured(ctx) {
+	nonCommitCount := len(chunks) - commitCount
+	aiReady := s.ai != nil && s.ai.IsConfigured(ctx)
+
+	// 2. 同时采集到了源码快照与 Git 提交历史 -> 天然最优为「双数据集 both」（全量源码做 PT，提交历史做 SFT）。
+	if commitCount > 0 && nonCommitCount > 0 {
+		if aiReady {
+			return "both", fmt.Sprintf("已同时采集 %d 块项目源码与 %d 条 Git 提交历史，自动推荐「PT + SFT 双数据集」：全量源码零成本生成 PT 知识库，提交历史生成 SFT 开发问答（支持 AI 润色或免 AI 直出）。", nonCommitCount, commitCount), commitDefaultSysPrompt, false
+		}
+		return "both", fmt.Sprintf("已同时采集 %d 块项目源码与 %d 条 Git 提交历史，自动推荐「PT + SFT 双数据集」：两者均可零 Token 秒级直出（源码生成 PT，提交历史直出 SFT）。", nonCommitCount, commitCount), commitDefaultSysPrompt, false
+	}
+
+	// 3. 仅有 Git 提交历史 -> 天然 SFT。
+	if commitCount > 0 {
+		if aiReady {
 			return "sft", fmt.Sprintf("已挖掘到 %d 条有效 Git 提交记录（含提交说明与代码 Diff），天然适合 SFT（指令微调）：默认由 AI 润色为高质量开发问答对，也可切换「免 AI 零成本直出」。", commitCount), commitDefaultSysPrompt, false
 		}
 		return "sft", fmt.Sprintf("已挖掘到 %d 条有效 Git 提交记录（含提交说明与代码 Diff），天然适合 SFT（指令微调）：未配置 AI 也能直接零 Token 转为标准 messages 训练样本。", commitCount), commitDefaultSysPrompt, false
 	}
 
-	if s.ai == nil || !s.ai.IsConfigured(ctx) {
+	if !aiReady {
 		if summary.DominantKind == "code" && instruction == "" {
-			return "pt", "当前未配置 AI 接口：检测到大量源码文件，默认推荐 PT（增量预训练）直接零成本切片入库；如需自动生成代码问答对（SFT），请先在上方配置 OpenAI 兼容接口。", "你是一位严谨的全栈架构师，请严格遵循项目既有编码规范与模块划分编写高质量代码。", false
+			return "pt", "当前未配置 AI 接口：检测到源码文件，默认推荐 PT（增量预训练）零成本全量切片入库；如需同时生成 SFT 问答集，请先配置 OpenAI 兼容接口。", "你是一位严谨的全栈架构师，请严格遵循项目既有编码规范与模块划分编写高质量代码。", false
 		}
-		return "pt", "当前未配置 AI 接口，已自动降级为 PT（增量预训练）模式直接切片；若希望 AI 结合你的要求自动整理成 SFT 问答对话，请先配置 OpenAI 兼容接口。", "你是专业的技术与业务助手，请基于给定资料给出准确、简洁、可落地的中文回答。", false
+		return "pt", "当前未配置 AI 接口，已自动降级为 PT（增量预训练）模式直接切片；若希望 AI 自动生成 SFT 问答对话，请先配置 OpenAI 兼容接口。", "你是专业的技术与业务助手，请基于给定资料给出准确、简洁、可落地的中文回答。", false
 	}
 
 	var sampleBuf strings.Builder
@@ -349,23 +369,25 @@ func (s *IngestService) classifyWithFallback(
 		sampleBuf.WriteString(fmt.Sprintf("\n--- 抽样片段 %d (%s) ---\n%s\n", i+1, chunks[i].SourcePath, truncateText(chunks[i].Content, 1200)))
 	}
 
-	userPrompt := fmt.Sprintf(`请分析以下用户上传的资料与目标说明，为其推荐最合适的大模型微调模式：
-- 仅可二选一："sft"（监督指令/对话微调，适合按规范写代码、问答、客服、任务执行）或 "pt"（增量预训练，适合纯语料灌输、代码续写、大量原始文档先注入知识）。
-- 若用户明确表达“想让模型学会按这套规范写代码 / 回答问题 / 整理成问答”，优先推荐 "sft"。
-- 若用户希望原封不动灌入海量代码库/小说/文档做续写或知识注入，推荐 "pt"。
+	userPrompt := fmt.Sprintf(`请分析以下用户上传的资料与目标说明，为其推荐最合适的大模型微调数据生成模式：
+可选三种模式：
+1. "both"（同时自动拆分为 PT + SFT 两份独立数据集）：最适合完整代码仓库、多文件技术项目、成体系的技术手册或知识库（PT 零成本全量吃透原始代码/知识，SFT 跨模块精选核心片段生成高质量问答，后续可先 PT 后接续 SFT，省钱且效果最好）。
+2. "sft"（仅生成指令/对话微调集）：适合小规模文档（如几篇 FAQ/教程/规范/话术）、对话脚本，或用户明确要求“只生成问答集”。
+3. "pt"（仅生成纯文本增量预训练集）：适合长篇小说/散文/原始语料续写，或用户明确要求“只做纯文本预训练、不要问答”。
 
 【用户的话】：%s
-【文件概况】：共 %d 个有效文件，主要类型=%s，总字符数=%d，示例路径=%s
+【文件概况】：共 %d 个有效文件，切分后共 %d 块，主要类型=%s，总字符数=%d，示例路径=%s
 【内容抽样】：%s
 
 请严格返回如下 JSON（不要输出其他解释文字）：
 {
-  "stage": "sft 或 pt",
-  "reason": "一句直白的中文推荐理由（40~80字，非技术人员也能看懂）",
-  "systemPrompt": "若采用 sft，推荐给训练样本统一使用的简短中文 system 提示词（30~80字）"
+  "stage": "both 或 sft 或 pt",
+  "reason": "一句直白的中文推荐理由（45~90字，非技术人员也能一眼看懂为什么选这个模式）",
+  "systemPrompt": "若包含 sft，推荐给训练样本统一使用的简短中文 system 提示词（30~80字）"
 }`,
 		fallbackText(instruction, "（用户未填写额外说明）"),
 		summary.TotalFiles,
+		len(chunks),
 		summary.DominantKind,
 		summary.TotalChars,
 		strings.Join(summary.SamplePaths, ", "),
@@ -380,17 +402,21 @@ func (s *IngestService) classifyWithFallback(
 	err := s.ai.ChatJSON(ctx, []ChatMessage{
 		{Role: "system", Content: "你是 TuneDeck 大模型微调数据架构师，只输出严格 JSON。"},
 		{Role: "user", Content: userPrompt},
-	}, &resp, 0.2, 400)
+	}, &resp, 0.2, 420)
 	if err != nil {
-		// AI 临时失败时不阻断上传流程，回退本地推荐并在理由里提示原因
 		fallbackStage := "pt"
-		if instruction != "" {
+		if len(chunks) >= 8 && (summary.DominantKind == "code" || summary.DominantKind == "markdown") {
+			fallbackStage = "both"
+		} else if instruction != "" {
 			fallbackStage = "sft"
 		}
 		return fallbackStage, fmt.Sprintf("AI 自动分类暂不可用（%s），已给出默认推荐，你可以手动切换训练模式。", truncateText(err.Error(), 90)), "你是专业的技术与业务助手，请严格遵循给定资料的规范作答。", false
 	}
 
-	stage = normalizeStage(resp.Stage, "sft")
+	stage = normalizeStage(resp.Stage, "both")
+	if stage == "both" && !canUseBothMode(chunks, commitCount, false) {
+		stage = "sft"
+	}
 	reason = strings.TrimSpace(resp.Reason)
 	if reason == "" {
 		reason = "AI 已结合你的说明与资料内容给出推荐模式，如有偏差可随时手动切换。"
@@ -407,24 +433,35 @@ func (s *IngestService) buildPreviewSamples(
 	sess *ingestSession,
 	stage, instruction, sysPrompt string,
 	useAI bool,
-) ([]json.RawMessage, string) {
-	if stage == "pt" {
-		previews := make([]json.RawMessage, 0, 3)
-		for i := 0; i < len(sess.Chunks) && i < 3; i++ {
-			b, _ := json.Marshal(map[string]string{"text": truncateText(sess.Chunks[i].Content, 900)})
-			previews = append(previews, json.RawMessage(b))
+) ([]json.RawMessage, []json.RawMessage, string) {
+	ptChunks, sftPool := splitChunksForDualMode(sess.Chunks)
+
+	buildPTPreview := func(limit int) []json.RawMessage {
+		out := make([]json.RawMessage, 0, limit)
+		for i := 0; i < len(ptChunks) && i < limit; i++ {
+			b, _ := json.Marshal(map[string]string{"text": truncateText(ptChunks[i].Content, 900)})
+			out = append(out, json.RawMessage(b))
 		}
-		return previews, ""
+		return out
+	}
+
+	if stage == "pt" {
+		return buildPTPreview(3), nil, ""
+	}
+
+	var ptPreviews []json.RawMessage
+	if stage == "both" {
+		ptPreviews = buildPTPreview(2)
 	}
 
 	if _, _, _, directPreview, ok := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction); ok {
-		return directPreview, ""
+		return directPreview, ptPreviews, ""
 	}
 
 	// 免 AI 零成本直出：直接将 Git 提交记录转为标准 messages 预览。
 	if !useAI && sess.CommitCount > 0 {
 		previews := make([]json.RawMessage, 0, 3)
-		for _, ch := range sess.Chunks {
+		for _, ch := range sftPool {
 			if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
 				previews = append(previews, raw)
 				if len(previews) >= 3 {
@@ -432,13 +469,13 @@ func (s *IngestService) buildPreviewSamples(
 				}
 			}
 		}
-		return previews, ""
+		return previews, ptPreviews, ""
 	}
 
 	if s.ai == nil || !s.ai.IsConfigured(ctx) {
 		if sess.CommitCount > 0 {
 			previews := make([]json.RawMessage, 0, 3)
-			for _, ch := range sess.Chunks {
+			for _, ch := range sftPool {
 				if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
 					previews = append(previews, raw)
 					if len(previews) >= 3 {
@@ -446,15 +483,16 @@ func (s *IngestService) buildPreviewSamples(
 					}
 				}
 			}
-			return previews, ""
+			return previews, ptPreviews, ""
 		}
-		return []json.RawMessage{}, "未配置 OpenAI 兼容接口，暂无法生成 SFT 试转预览；请先配置接口或切为 PT 模式。"
+		return []json.RawMessage{}, ptPreviews, "未配置 OpenAI 兼容接口，暂无法生成 SFT 试转预览；请先配置接口或切为 PT 模式。"
 	}
 
+	samplePool := selectRepresentativeSFTChunks(sftPool, 3)
 	previews := make([]json.RawMessage, 0, 3)
 	var lastErr error
-	for i := 0; i < len(sess.Chunks) && len(previews) < 3 && i < 2; i++ {
-		items, err := s.synthesizeChunkSFT(ctx, sess.Chunks[i], instruction, sysPrompt, 3-len(previews))
+	for i := 0; i < len(samplePool) && len(previews) < 3 && i < 2; i++ {
+		items, err := s.synthesizeChunkSFT(ctx, samplePool[i], instruction, sysPrompt, 3-len(previews))
 		if err != nil {
 			lastErr = err
 			continue
@@ -467,9 +505,9 @@ func (s *IngestService) buildPreviewSamples(
 		}
 	}
 	if len(previews) == 0 && lastErr != nil {
-		return previews, "AI 试转预览失败：" + truncateText(lastErr.Error(), 180)
+		return previews, ptPreviews, "AI 试转预览失败：" + truncateText(lastErr.Error(), 180)
 	}
-	return previews, ""
+	return previews, ptPreviews, ""
 }
 
 // synthesizeChunkSFT 调用 AI 将单个资料切片转化为 1~maxSamples 条标准 messages 训练样本。
@@ -612,50 +650,67 @@ func (s *IngestService) toAnalysisView(
 	stage, reason, sysPrompt, instruction string,
 	aiUsed, useAI bool,
 	previews []json.RawMessage,
+	ptPreviews []json.RawMessage,
 	warning string,
 ) *IngestAnalysisView {
-	est := len(sess.Chunks)
+	ptChunks, sftPool := splitChunksForDualMode(sess.Chunks)
+	_, _, directCnt, _, isDirectStandard := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
+	supportsBoth := canUseBothMode(sess.Chunks, sess.CommitCount, isDirectStandard)
+	defaultSftMax := computeDefaultSftMaxChunks(stage, sftPool, sess.CommitCount, useAI, isDirectStandard)
+
+	effectiveSftChunks := len(sftPool)
+	if defaultSftMax > 0 && defaultSftMax < effectiveSftChunks {
+		effectiveSftChunks = defaultSftMax
+	}
+
+	est := len(ptChunks)
 	estAICalls := 0
-	if stage == "sft" {
-		if _, _, directCnt, _, isDirect := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction); isDirect {
+	if stage == "sft" || stage == "both" {
+		if isDirectStandard {
 			est = directCnt
 			estAICalls = 0
 		} else if !useAI && sess.CommitCount > 0 {
 			est = sess.CommitCount
 			estAICalls = 0
 		} else {
-			est = len(sess.Chunks) * 2
-			estAICalls = len(sess.Chunks)
+			est = effectiveSftChunks * 2
+			estAICalls = effectiveSftChunks
 		}
 	}
 	if previews == nil {
 		previews = []json.RawMessage{}
 	}
 	return &IngestAnalysisView{
-		SessionID:         sess.ID,
-		Name:              sess.Name,
-		SourceType:        sess.SourceType,
-		SourceLabel:       sess.SourceLabel,
-		TotalFiles:        sess.Summary.TotalFiles,
-		SkippedFiles:      sess.Summary.SkippedFiles,
-		TruncatedFiles:    sess.Summary.TruncatedFiles,
-		TruncationNotice:  sess.Summary.TruncationNotice,
-		TotalChars:        sess.Summary.TotalChars,
-		TotalChunks:       len(sess.Chunks),
-		CommitCount:       sess.CommitCount,
-		SamplePaths:       sess.Summary.SamplePaths,
-		DominantKind:      sess.Summary.DominantKind,
-		AIUsed:            aiUsed,
-		UseAI:             useAI,
-		SupportsDirectSFT: sess.CommitCount > 0,
-		RecommendedStage:  stage,
-		Reason:            reason,
-		SystemPrompt:      sysPrompt,
-		Instruction:       instruction,
-		EstimatedSamples:  est,
-		EstimatedAICalls:  estAICalls,
-		PreviewSamples:    previews,
-		PreviewWarning:    warning,
+		SessionID:           sess.ID,
+		Name:                sess.Name,
+		SourceType:          sess.SourceType,
+		SourceLabel:         sess.SourceLabel,
+		TotalFiles:          sess.Summary.TotalFiles,
+		SkippedFiles:        sess.Summary.SkippedFiles,
+		TruncatedFiles:      sess.Summary.TruncatedFiles,
+		TruncationNotice:    sess.Summary.TruncationNotice,
+		TotalChars:          sess.Summary.TotalChars,
+		TotalChunks:         len(sess.Chunks),
+		PtChunkCount:        len(ptChunks),
+		SftChunkCount:       len(sftPool),
+		DefaultSftMaxChunks: defaultSftMax,
+		CommitCount:         sess.CommitCount,
+		SamplePaths:         sess.Summary.SamplePaths,
+		DominantKind:        sess.Summary.DominantKind,
+		AIUsed:              aiUsed,
+		UseAI:               useAI,
+		SupportsDirectSFT:   sess.CommitCount > 0,
+		SupportsBoth:        supportsBoth,
+		RecommendedStage:    stage,
+		Reason:              reason,
+		SystemPrompt:        sysPrompt,
+		Instruction:         instruction,
+		EstimatedSamples:    est,
+		EstimatedAICalls:    estAICalls,
+		EstimatedAISeconds:  estimateConvertAISeconds(estAICalls),
+		PreviewSamples:      previews,
+		PtPreviewSamples:    ptPreviews,
+		PreviewWarning:      warning,
 	}
 }
 
@@ -671,10 +726,10 @@ func countCommitChunks(chunks []SourceChunk) int {
 
 func normalizeStage(input, fallback string) string {
 	s := strings.ToLower(strings.TrimSpace(input))
-	if s == "pt" || s == "sft" {
+	if s == "pt" || s == "sft" || s == "both" {
 		return s
 	}
-	if fallback == "pt" || fallback == "sft" {
+	if fallback == "pt" || fallback == "sft" || fallback == "both" {
 		return fallback
 	}
 	return "sft"

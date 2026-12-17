@@ -27,13 +27,14 @@ import (
 )
 
 const (
-	maxIngestFiles      = 10000
-	maxIngestTotalBytes = 200 * 1024 * 1024 // 单次导入提取文本总上限 200MB
-	maxSingleDocBytes   = 1024 * 1024       // 单源码文件最多读取 1MB
-	maxSingleTextBytes  = 50 * 1024 * 1024  // 单个纯文本/JSONL/Markdown 文件最多读取 50MB
-	maxZipUploadBytes   = 2 * 1024 * 1024 * 1024
-	maxWebURLsPerBatch  = 30
-	maxWebPageBytes     = 5 * 1024 * 1024
+	maxIngestFiles       = 10000
+	maxIngestTotalBytes  = 200 * 1024 * 1024 // 单次导入提取文本总上限 200MB
+	maxSingleDocBytes    = 1024 * 1024       // 单源码文件最多读取 1MB
+	maxSingleTextBytes   = 50 * 1024 * 1024  // 单个独立纯文本/JSONL/Markdown 文件最多读取 50MB
+	maxRepoDataFileBytes = 128 * 1024        // 代码仓库/ZIP 内纯数据/配置表（JSON/CSV/XML/YAML 等）超过 128KB 自动跳过，防碎片爆炸
+	maxZipUploadBytes    = 2 * 1024 * 1024 * 1024
+	maxWebURLsPerBatch   = 30
+	maxWebPageBytes      = 5 * 1024 * 1024
 )
 
 // UploadedSourceFile 表示用户上传的单个文件（支持内存直传或大文件分片落盘后的本地路径读取）。
@@ -69,6 +70,12 @@ var (
 		"node_modules": true, "vendor": true, "dist": true, "build": true, "out": true,
 		"target": true, "__pycache__": true, ".venv": true, "venv": true, ".next": true,
 		".nuxt": true, ".cache": true, "coverage": true, "runtime": true,
+		"library": true, "obj": true, "logs": true, "temp": true, "pods": true,
+		".gradle": true, ".dart_tool": true, "streamingassets": true,
+	}
+	repoDataExtensions = map[string]bool{
+		".json": true, ".jsonl": true, ".csv": true, ".tsv": true,
+		".xml": true, ".yaml": true, ".yml": true, ".log": true, ".sql": true,
 	}
 	ignoredFileNames = map[string]bool{
 		"go.sum": true, "package-lock.json": true, "pnpm-lock.yaml": true,
@@ -141,6 +148,11 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 				skipped++
 				continue
 			}
+			// 压缩包内超过 128KB 的 JSON/CSV/XML/YAML 等数据/配置表自动跳过，避免炸出数万无效切片。
+			if isOversizedRepoDataFile(cleanPath, int64(zf.UncompressedSize64)) {
+				skipped++
+				continue
+			}
 			if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
 				truncated++
 				continue
@@ -154,6 +166,10 @@ func collectFromUploads(files []UploadedSourceFile) (*CollectSummary, error) {
 			raw, readErr := io.ReadAll(io.LimitReader(rc, int64(docLimit)+1))
 			_ = rc.Close()
 			if readErr != nil {
+				skipped++
+				continue
+			}
+			if isOversizedRepoDataFile(cleanPath, int64(len(raw))) {
 				skipped++
 				continue
 			}
@@ -391,6 +407,10 @@ func collectFromDirectory(rootDir string) (*CollectSummary, error) {
 			skipped++
 			return nil
 		}
+		if info, infoErr := d.Info(); infoErr == nil && isOversizedRepoDataFile(relSlash, info.Size()) {
+			skipped++
+			return nil
+		}
 		if len(docs) >= maxIngestFiles || totalBytes >= maxIngestTotalBytes {
 			truncated++
 			return nil
@@ -607,6 +627,14 @@ func shouldIgnorePath(relPath string) bool {
 	}
 	ext := strings.ToLower(path.Ext(base))
 	return !codeExtensions[ext] && !textExtensions[ext]
+}
+
+func isOversizedRepoDataFile(relPath string, size int64) bool {
+	if size <= maxRepoDataFileBytes {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(relPath))
+	return repoDataExtensions[ext]
 }
 
 func maxDocBytesForPath(relPath string) int {

@@ -27,15 +27,15 @@ const (
 	commitDefaultSysPrompt  = "你是一位熟悉本项目架构与编码规范的资深工程师，请根据开发需求或缺陷描述给出精准、可直接落地的代码改动与实现。"
 )
 
-// normalizeGitMode 校验并规范化 Git 采集模式，默认优先挖掘提交历史（commits）。
+// normalizeGitMode 校验并规范化 Git 采集模式，默认同时抓取源码快照与提交历史（both），便于自动拆分 PT + SFT 双数据集。
 func normalizeGitMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case GitModeSnapshot:
 		return GitModeSnapshot
-	case GitModeBoth:
-		return GitModeBoth
-	default:
+	case GitModeCommits:
 		return GitModeCommits
+	default:
+		return GitModeBoth
 	}
 }
 

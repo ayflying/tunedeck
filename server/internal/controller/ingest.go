@@ -177,7 +177,7 @@ func (c *IngestController) StartConvert(ctx context.Context, req *datasetv1.Star
 	if err != nil {
 		return nil, err
 	}
-	task, err := c.ingestSvc.StartConvert(ctx, user.ID, req.ID, service.StartConvertInput{
+	tasks, err := c.ingestSvc.StartConvertBatch(ctx, user.ID, req.ID, service.StartConvertInput{
 		Name:         req.Name,
 		Stage:        req.Stage,
 		Instruction:  req.Instruction,
@@ -188,7 +188,8 @@ func (c *IngestController) StartConvert(ctx context.Context, req *datasetv1.Star
 	if err != nil {
 		return nil, err
 	}
-	return &datasetv1.IngestTaskRes{Task: task}, nil
+	first := tasks[0]
+	return &datasetv1.IngestTaskRes{Task: &first, Tasks: tasks}, nil
 }
 
 func (c *IngestController) ListTasks(ctx context.Context, _ *datasetv1.ListIngestTasksReq) (*datasetv1.ListIngestTasksRes, error) {

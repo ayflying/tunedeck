@@ -204,6 +204,7 @@ export interface AIProviderView {
 
 export type IngestSourceType = 'files' | 'git' | 'urls'
 export type GitCollectMode = 'commits' | 'snapshot' | 'both'
+export type IngestStageMode = 'both' | 'sft' | 'pt'
 
 export interface IngestAnalysis {
   sessionId: string
@@ -216,19 +217,25 @@ export interface IngestAnalysis {
   truncationNotice?: string
   totalChars: number
   totalChunks: number
+  ptChunkCount?: number
+  sftChunkCount?: number
+  defaultSftMaxChunks?: number
   commitCount: number
   samplePaths: string[]
   dominantKind: string
   aiUsed: boolean
   useAi: boolean
   supportsDirectSft: boolean
-  recommendedStage: 'sft' | 'pt'
+  supportsBoth?: boolean
+  recommendedStage: IngestStageMode
   reason: string
   systemPrompt: string
   instruction: string
   estimatedSamples: number
   estimatedAiCalls?: number
+  estimatedAiSeconds?: number
   previewSamples: unknown[]
+  ptPreviewSamples?: unknown[]
   previewWarning?: string
 }
 

@@ -7,7 +7,13 @@ import {
   uploadFilesInChunks,
   type ChunkUploadProgress,
 } from '@/utils/chunkUploader'
-import type { GitCollectMode, IngestAnalysis, IngestSourceType, IngestTask } from '@/types/api'
+import type {
+  GitCollectMode,
+  IngestAnalysis,
+  IngestSourceType,
+  IngestStageMode,
+  IngestTask,
+} from '@/types/api'
 
 const emit = defineEmits<{
   imported: []
@@ -23,7 +29,7 @@ const form = reactive({
   gitUsername: '',
   gitPassword: '',
   gitToken: '',
-  gitMode: 'commits' as GitCollectMode,
+  gitMode: 'both' as GitCollectMode,
   gitMaxCommits: 200,
   webUrls: '',
 })
@@ -46,12 +52,12 @@ const willUseChunkedUpload = computed(
 
 // 当前 AI 分析与试转预览结果（支持用户手动纠正）
 const analysis = ref<IngestAnalysis | null>(null)
-const editStage = ref<'sft' | 'pt'>('sft')
+const editStage = ref<IngestStageMode>('both')
 const editUseAi = ref(true)
 const editName = ref('')
 const editInstruction = ref('')
 const editSystemPrompt = ref('')
-// 可选切片上限：留空或 0 表示不限制、处理全部切片
+// 可选切片上限：both/sft 模式下控制 SFT 精选切片数（留空或 0 表示处理全部）
 const editMaxChunks = ref<string>('')
 
 const parsedMaxChunks = computed(() => {
@@ -60,36 +66,68 @@ const parsedMaxChunks = computed(() => {
   return Math.floor(n)
 })
 
+const ptPoolCount = computed(() => {
+  if (!analysis.value) return 0
+  return analysis.value.ptChunkCount ?? analysis.value.totalChunks
+})
+
+const sftPoolCount = computed(() => {
+  if (!analysis.value) return 0
+  return analysis.value.sftChunkCount ?? analysis.value.totalChunks
+})
+
 const effectiveChunkCount = computed(() => {
   if (!analysis.value) return 0
-  const total = analysis.value.totalChunks
-  if (parsedMaxChunks.value > 0 && parsedMaxChunks.value < total) {
+  const baseTotal = editStage.value === 'pt' ? ptPoolCount.value : sftPoolCount.value
+  if (parsedMaxChunks.value > 0 && parsedMaxChunks.value < baseTotal) {
     return parsedMaxChunks.value
   }
-  return total
+  return baseTotal
 })
 
 const effectiveAiCalls = computed(() => {
-  if (!analysis.value) return 0
+  if (!analysis.value || editStage.value === 'pt') return 0
+  if (analysis.value.supportsDirectSft && !editUseAi.value) return 0
+  if ((analysis.value.estimatedAiCalls ?? 0) <= 0 && (analysis.value.defaultSftMaxChunks ?? 0) <= 0 && !analysis.value.aiUsed) {
+    // 现成标准 SFT JSONL 或未配置 AI 时免调用 AI
+    return 0
+  }
   if ((analysis.value.estimatedAiCalls ?? 0) <= 0) return 0
   return effectiveChunkCount.value
 })
 
+const effectiveAiSeconds = computed(() =>
+  effectiveAiCalls.value > 0 ? Math.ceil(effectiveAiCalls.value * 1.8) : 0,
+)
+
 const effectiveEstimatedSamples = computed(() => {
   if (!analysis.value) return 0
-  const total = analysis.value.totalChunks
-  if (total <= 0) return 0
-  if (parsedMaxChunks.value <= 0 || parsedMaxChunks.value >= total) {
-    return analysis.value.estimatedSamples
-  }
   if (editStage.value === 'pt') {
     return effectiveChunkCount.value
   }
   if (effectiveAiCalls.value > 0) {
     return effectiveChunkCount.value * 2
   }
-  return Math.min(analysis.value.estimatedSamples, effectiveChunkCount.value)
+  if (analysis.value.supportsDirectSft) {
+    return Math.min(analysis.value.commitCount, effectiveChunkCount.value)
+  }
+  return analysis.value.estimatedSamples
 })
+
+function formatDurationHint(seconds: number): string {
+  if (seconds <= 0) return '秒级完成'
+  if (seconds < 60) return `约 ${seconds} 秒`
+  const mins = Math.ceil(seconds / 60)
+  if (mins < 60) return `约 ${mins} 分钟`
+  const hours = (seconds / 3600).toFixed(1)
+  return `约 ${hours} 小时`
+}
+
+function stageBadgeLabel(stage: IngestStageMode): string {
+  if (stage === 'both') return '双数据集（PT + SFT 自动拆分）'
+  if (stage === 'pt') return 'PT（增量预训练）'
+  return 'SFT（指令对话微调）'
+}
 
 // 后台转换任务列表
 const tasks = ref<IngestTask[]>([])
@@ -198,18 +236,22 @@ function handleAbortUpload() {
 
 function applyAnalysis(data: IngestAnalysis, resetLimit = false) {
   analysis.value = data
-  editStage.value = data.recommendedStage === 'pt' ? 'pt' : 'sft'
+  editStage.value = data.recommendedStage || 'sft'
   editUseAi.value = data.useAi
   editName.value = data.name
   editInstruction.value = data.instruction
   editSystemPrompt.value = data.systemPrompt
   if (resetLimit) {
-    editMaxChunks.value = ''
+    editMaxChunks.value =
+      data.defaultSftMaxChunks && data.defaultSftMaxChunks > 0
+        ? String(data.defaultSftMaxChunks)
+        : ''
   }
 }
 
-async function handleRePreview(targetStage?: 'sft' | 'pt', targetUseAi?: boolean) {
+async function handleRePreview(targetStage?: IngestStageMode, targetUseAi?: boolean) {
   if (!analysis.value) return
+  const stageChanged = Boolean(targetStage && targetStage !== editStage.value)
   if (targetStage) {
     editStage.value = targetStage
   }
@@ -225,7 +267,7 @@ async function handleRePreview(targetStage?: 'sft' | 'pt', targetUseAi?: boolean
       systemPrompt: editSystemPrompt.value.trim(),
       useAi: editUseAi.value,
     })
-    applyAnalysis(res.analysis, false)
+    applyAnalysis(res.analysis, stageChanged)
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '重新试转预览失败'
   } finally {
@@ -246,8 +288,11 @@ async function handleStartConvert() {
       useAi: editUseAi.value,
       maxChunks: parsedMaxChunks.value > 0 ? parsedMaxChunks.value : undefined,
     })
-    activeIdsBefore.add(res.task.id)
-    expandedLogTaskId.value = res.task.id
+    const createdList = res.tasks && res.tasks.length > 0 ? res.tasks : [res.task]
+    for (const item of createdList) {
+      activeIdsBefore.add(item.id)
+    }
+    expandedLogTaskId.value = createdList[createdList.length - 1]?.id || res.task.id
     analysis.value = null
     form.gitPassword = ''
     form.gitToken = ''
@@ -529,9 +574,9 @@ onUnmounted(() => {
           <div>
             <label class="field-label" for="ing-git-mode">采集内容模式</label>
             <select id="ing-git-mode" v-model="form.gitMode" class="select">
-              <option value="commits">挖掘 Git 提交历史（Commit + Diff → SFT，推荐学改代码/修 Bug）</option>
+              <option value="both">源码快照 + 最近提交历史（推荐：自动拆分 PT + SFT 双数据集）</option>
+              <option value="commits">仅挖掘 Git 提交历史（Commit + Diff → SFT）</option>
               <option value="snapshot">仅抓取当前源码快照（适合 PT 增量预训练或按模块生成问答）</option>
-              <option value="both">源码快照 + 最近提交历史一起抓取</option>
             </select>
           </div>
           <div v-if="form.gitMode !== 'snapshot'">
@@ -647,11 +692,13 @@ onUnmounted(() => {
             <span>来源：{{ analysis.sourceLabel }}</span>
             <span>有效文件：{{ analysis.totalFiles }}（已过滤噪音 {{ analysis.skippedFiles }}）</span>
             <span>总字符：{{ analysis.totalChars.toLocaleString() }}</span>
-            <span>切分块数：{{ effectiveChunkCount }} / {{ analysis.totalChunks }}</span>
-            <span>预计样本：约 {{ effectiveEstimatedSamples }} 条</span>
+            <span>PT 块数：{{ ptPoolCount }}</span>
+            <span v-if="editStage !== 'pt'">SFT 切片：{{ effectiveChunkCount }} / {{ sftPoolCount }}</span>
             <span>
               预计调 AI：{{
-                effectiveAiCalls > 0 ? `约 ${effectiveAiCalls} 次` : '0 次（零 Token）'
+                effectiveAiCalls > 0
+                  ? `约 ${effectiveAiCalls} 次（${formatDurationHint(effectiveAiSeconds)}）`
+                  : '0 次（零 Token · 秒完）'
               }}
             </span>
           </div>
@@ -663,16 +710,36 @@ onUnmounted(() => {
         {{ analysis.truncationNotice }}
       </div>
 
+      <div v-if="effectiveAiCalls > 500" class="alert-warn">
+        提醒：当前 SFT 预计调用 AI <strong>{{ effectiveAiCalls }}</strong> 次（预计耗时
+        <strong>{{ formatDurationHint(effectiveAiSeconds) }}</strong>），建议将下方「SFT 最大处理切片数」控制在
+        200~500 块以快速生成核心问答集，同时用 PT 全量吃透仓库源码。
+      </div>
+
       <div class="reason-banner">
-        <span class="badge" :class="analysis.recommendedStage === 'sft' ? 'badge-succeeded' : 'badge-running'">
-          {{ analysis.aiUsed ? 'AI 推荐' : '规则推荐' }}：{{
-            analysis.recommendedStage === 'sft' ? 'SFT（指令对话微调）' : 'PT（增量预训练）'
-          }}
+        <span
+          class="badge"
+          :class="analysis.recommendedStage === 'pt' ? 'badge-running' : 'badge-succeeded'"
+        >
+          {{ analysis.aiUsed ? 'AI 推荐' : '智能推荐' }}：{{ stageBadgeLabel(analysis.recommendedStage) }}
         </span>
         <span class="reason-text">{{ analysis.reason }}</span>
       </div>
 
-      <div class="mode-switch">
+      <div class="mode-switch" :class="{ 'mode-switch-3': analysis.supportsBoth }">
+        <button
+          v-if="analysis.supportsBoth"
+          type="button"
+          class="mode-card"
+          :class="{ selected: editStage === 'both' }"
+          :disabled="previewing"
+          @click="handleRePreview('both')"
+        >
+          <div class="mode-title">双数据集 · PT + SFT 自动拆分（推荐）</div>
+          <div class="mode-desc">
+            一次自动生成 2 份数据集：全量源码做 PT（零 Token 秒完）+ 精选核心片段/提交历史做 SFT
+          </div>
+        </button>
         <button
           type="button"
           class="mode-card"
@@ -680,8 +747,8 @@ onUnmounted(() => {
           :disabled="previewing"
           @click="handleRePreview('sft')"
         >
-          <div class="mode-title">SFT · 指令对话微调（messages）</div>
-          <div class="mode-desc">由 AI 按你的要求转为问答/写代码任务对，适合让模型听懂需求按规范输出</div>
+          <div class="mode-title">仅 SFT · 指令对话微调（messages）</div>
+          <div class="mode-desc">仅生成问答/写代码任务对，适合直接训练模型听懂需求按规范输出</div>
         </button>
         <button
           type="button"
@@ -690,37 +757,70 @@ onUnmounted(() => {
           :disabled="previewing"
           @click="handleRePreview('pt')"
         >
-          <div class="mode-title">PT · 纯文本/源码增量预训练（text）</div>
-          <div class="mode-desc">零 Token 成本、秒级原样切块保留文件路径，适合大代码库先灌知识再接续 SFT</div>
+          <div class="mode-title">仅 PT · 源码/纯文本增量预训练（text）</div>
+          <div class="mode-desc">零 Token 成本、秒级原样切块保留文件路径，适合大代码库先灌知识</div>
         </button>
       </div>
 
-      <div class="edit-grid" :class="{ 'edit-grid-3': editStage === 'sft' }">
+      <div v-if="editStage === 'both'" class="dual-plan-box">
+        <div class="dual-plan-item">
+          <span class="badge badge-running">数据集 1 · PT</span>
+          <strong class="mono">{{ (editName || analysis.name) + '-PT' }}</strong>
+          <span class="hint" style="margin: 0">
+            全量 {{ ptPoolCount }} 条原始源码/文档片段 · <code>text</code> · 0 Token 秒级入库
+          </span>
+        </div>
+        <div class="dual-plan-item">
+          <span class="badge badge-succeeded">数据集 2 · SFT</span>
+          <strong class="mono">{{ (editName || analysis.name) + '-SFT' }}</strong>
+          <span class="hint" style="margin: 0">
+            {{
+              analysis.supportsDirectSft
+                ? `基于 ${effectiveChunkCount} 条 Git 提交历史`
+                : `跨模块精选 ${effectiveChunkCount}/${sftPoolCount} 块`
+            }}
+            · 预计约 {{ effectiveEstimatedSamples }} 条 <code>messages</code> ·
+            {{
+              effectiveAiCalls > 0
+                ? `调 AI ${effectiveAiCalls} 次（${formatDurationHint(effectiveAiSeconds)}）`
+                : '0 Token 秒级入库'
+            }}
+          </span>
+        </div>
+      </div>
+
+      <div class="edit-grid" :class="{ 'edit-grid-3': editStage !== 'pt' }">
         <div>
-          <label class="field-label" for="rev-name">入库数据集名称</label>
+          <label class="field-label" for="rev-name">
+            {{ editStage === 'both' ? '数据集名称前缀（自动加 -PT / -SFT）' : '入库数据集名称' }}
+          </label>
           <input id="rev-name" v-model="editName" class="input" />
         </div>
         <div>
           <label class="field-label" for="rev-max-chunks">
-            最大处理切片数（留空或 0 表示全部 {{ analysis.totalChunks }} 块）
+            {{
+              editStage === 'pt'
+                ? `最大处理切片数（留空或 0 表示全量 ${ptPoolCount} 块）`
+                : `SFT 最大处理切片数（留空或 0 表示全部 ${sftPoolCount} 块，推荐 200~500）`
+            }}
           </label>
           <input
             id="rev-max-chunks"
             v-model="editMaxChunks"
             type="number"
             min="0"
-            :max="analysis.totalChunks"
+            :max="editStage === 'pt' ? ptPoolCount : sftPoolCount"
             class="input mono"
             placeholder="留空 = 不限制（处理全量）"
           />
         </div>
-        <div v-if="editStage === 'sft'">
+        <div v-if="editStage !== 'pt'">
           <label class="field-label" for="rev-sys">系统角色提示词（System Prompt，可修改）</label>
           <input id="rev-sys" v-model="editSystemPrompt" class="input" />
         </div>
       </div>
 
-      <div v-if="editStage === 'sft' && analysis.supportsDirectSft" class="commit-mode-bar">
+      <div v-if="editStage !== 'pt' && analysis.supportsDirectSft" class="commit-mode-bar">
         <span class="hint" style="margin: 0">检测到 {{ analysis.commitCount }} 条 Git 提交记录，SFT 生成方式：</span>
         <div class="source-tabs">
           <button
@@ -728,7 +828,7 @@ onUnmounted(() => {
             class="tab-btn"
             :class="{ active: editUseAi }"
             :disabled="previewing"
-            @click="handleRePreview('sft', true)"
+            @click="handleRePreview(editStage, true)"
           >
             AI 润色升级（扩写需求与思路，效果最好）
           </button>
@@ -737,14 +837,14 @@ onUnmounted(() => {
             class="tab-btn"
             :class="{ active: !editUseAi }"
             :disabled="previewing"
-            @click="handleRePreview('sft', false)"
+            @click="handleRePreview(editStage, false)"
           >
             免 AI 零成本直出（直接用 Commit + Diff，秒级入库）
           </button>
         </div>
       </div>
 
-      <div v-if="editStage === 'sft'" class="repreview-row">
+      <div v-if="editStage !== 'pt'" class="repreview-row">
         <input
           v-model="editInstruction"
           class="input"
@@ -757,9 +857,16 @@ onUnmounted(() => {
 
       <div v-if="analysis.previewWarning" class="alert-err">{{ analysis.previewWarning }}</div>
 
+      <div v-if="editStage === 'both' && analysis.ptPreviewSamples && analysis.ptPreviewSamples.length > 0" class="preview-wrap">
+        <div class="preview-title">
+          PT 预览样本（前 {{ analysis.ptPreviewSamples.length }} 条 · 目标格式 <code>text</code>）
+        </div>
+        <pre class="preview-code mono">{{ JSON.stringify(analysis.ptPreviewSamples, null, 2) }}</pre>
+      </div>
+
       <div class="preview-wrap">
         <div class="preview-title">
-          试转样本预览（前 {{ analysis.previewSamples.length }} 条 · 目标格式
+          {{ editStage === 'both' ? 'SFT 试转样本预览' : '试转样本预览' }}（前 {{ analysis.previewSamples.length }} 条 · 目标格式
           <code>{{ editStage === 'pt' ? 'text' : 'messages' }}</code>）
         </div>
         <pre class="preview-code mono">{{
@@ -782,9 +889,13 @@ onUnmounted(() => {
           {{
             converting
               ? '正在启动…'
-              : effectiveChunkCount < analysis.totalChunks
-                ? `确认采用 ${editStage.toUpperCase()} 模式，处理前 ${effectiveChunkCount}/${analysis.totalChunks} 块`
-                : `确认采用 ${editStage.toUpperCase()} 模式，全量生成（${analysis.totalChunks} 块）`
+              : editStage === 'both'
+                ? `一键拆分生成 PT（${ptPoolCount} 块）+ SFT（${effectiveChunkCount} 块）`
+                : effectiveChunkCount < (editStage === 'pt' ? ptPoolCount : sftPoolCount)
+                  ? `确认采用 ${editStage.toUpperCase()} 模式，处理精选 ${effectiveChunkCount}/${
+                      editStage === 'pt' ? ptPoolCount : sftPoolCount
+                    } 块`
+                  : `确认采用 ${editStage.toUpperCase()} 模式，全量生成（${effectiveChunkCount} 块）`
           }}
         </button>
       </div>
@@ -1014,6 +1125,28 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+.mode-switch-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.dual-plan-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--accent-border);
+  background: var(--bg-surface);
+}
+
+.dual-plan-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
 }
 
 .mode-card {
