@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,6 +38,15 @@ func (s *JobService) PrepareArtifactsArchive(ctx context.Context, userID int64, 
 		return "", nil, err
 	}
 
+	entries, err := collectArchiveEntries(absOutDir)
+	if err != nil {
+		return "", nil, err
+	}
+	return sanitizeOutputFilename(job.Name) + "-lora.zip", entries, nil
+}
+
+// 列表和实际下载共享文件筛选与排序，避免将中间检查点算进下载量。
+func collectArchiveEntries(absOutDir string) ([]JobArchiveEntry, error) {
 	hasRootAdapter := false
 	for _, marker := range []string{"adapter_config.json", "adapter_model.safetensors", "adapter_model.bin"} {
 		if info, statErr := os.Stat(filepath.Join(absOutDir, marker)); statErr == nil && !info.IsDir() {
@@ -65,7 +75,7 @@ func (s *JobService) PrepareArtifactsArchive(ctx context.Context, userID int64, 
 			return nil
 		}
 		info, infoErr := d.Info()
-		if infoErr != nil {
+		if infoErr != nil || !info.Mode().IsRegular() {
 			return nil
 		}
 		entries = append(entries, JobArchiveEntry{
@@ -76,21 +86,45 @@ func (s *JobService) PrepareArtifactsArchive(ctx context.Context, userID int64, 
 		return nil
 	})
 	if walkErr != nil {
-		return "", nil, gerror.Wrap(walkErr, "扫描任务产物目录失败")
+		return nil, gerror.Wrap(walkErr, "扫描任务产物目录失败")
 	}
 	if len(entries) == 0 {
-		return "", nil, gerror.NewCode(gcode.CodeNotFound, "当前训练任务暂无可导出的产物文件")
+		return nil, gerror.NewCode(gcode.CodeNotFound, "当前训练任务暂无可导出的产物文件")
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].ZipPath < entries[j].ZipPath
 	})
 
-	archiveName := sanitizeOutputFilename(job.Name) + "-lora.zip"
-	return archiveName, entries, nil
+	return entries, nil
 }
 
-// StreamArtifactsArchive 将任务产物文件流式写入 ZIP 输出流（大权重采用 Store 零压缩提速，文本配置采用 Deflate）。
+// archiveSize 按 archive/zip 的 Store 流式布局计数，列表刷新无需读取权重或预打包。
+func archiveSize(entries []JobArchiveEntry) int64 {
+	if len(entries) == 0 {
+		return 0
+	}
+	var offset, directory int64
+	for _, item := range entries {
+		// FileInfoHeader 在本地头和中央目录都写入 9 字节扩展时间戳。
+		nameAndTime := int64(len(item.ZipPath)) + 9
+		directory += 46 + nameAndTime
+		if item.SizeBytes >= math.MaxUint32 || offset >= math.MaxUint32 {
+			directory += 28 // ZIP64 扩展字段
+		}
+		offset += 30 + nameAndTime + item.SizeBytes + 16 // 本地头、数据、数据描述符
+		if item.SizeBytes >= math.MaxUint32 {
+			offset += 8 // ZIP64 数据描述符
+		}
+	}
+	total := offset + directory + 22
+	if len(entries) >= math.MaxUint16 || offset >= math.MaxUint32 || directory >= math.MaxUint32 {
+		total += 56 + 20 // ZIP64 结束记录及定位器
+	}
+	return total
+}
+
+// StreamArtifactsArchive 统一使用 Store，使下载大小仅由文件元数据决定。
 func StreamArtifactsArchive(w io.Writer, entries []JobArchiveEntry) error {
 	zw := zip.NewWriter(w)
 	for _, item := range entries {
@@ -112,12 +146,7 @@ func StreamArtifactsArchive(w io.Writer, entries []JobArchiveEntry) error {
 			return err
 		}
 		hdr.Name = item.ZipPath
-		ext := strings.ToLower(filepath.Ext(item.ZipPath))
-		if ext == ".safetensors" || ext == ".bin" || ext == ".pt" || ext == ".gguf" {
-			hdr.Method = zip.Store
-		} else {
-			hdr.Method = zip.Deflate
-		}
+		hdr.Method = zip.Store
 
 		entryWriter, err := zw.CreateHeader(hdr)
 		if err != nil {

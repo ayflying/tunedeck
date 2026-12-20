@@ -192,7 +192,7 @@ async function handleExportArchive(job: TrainJob) {
               <th>底座模型 / 数据集</th>
               <th class="col-nowrap">状态</th>
               <th class="col-nowrap">进度 / Loss</th>
-              <th class="col-nowrap">文件大小</th>
+              <th class="col-nowrap">LoRA 下载大小</th>
               <th class="col-nowrap">创建时间</th>
               <th class="col-nowrap">操作</th>
             </tr>
@@ -217,8 +217,8 @@ async function handleExportArchive(job: TrainJob) {
                 {{ job.progress.toFixed(0) }}%
                 <span v-if="job.currentLoss" class="sub">· loss {{ job.currentLoss.toFixed(4) }}</span>
               </td>
-              <td class="mono col-nowrap">
-                {{ job.outputSizeBytes && job.outputSizeBytes > 0 ? formatBytes(job.outputSizeBytes) : '—' }}
+              <td class="mono col-nowrap" :title="job.outputSizeBytes ? `磁盘占用（含检查点）：${formatBytes(job.outputSizeBytes)}` : ''">
+                {{ job.archiveSizeBytes ? formatBytes(job.archiveSizeBytes) : '—' }}
               </td>
               <td class="mono col-nowrap">{{ formatTime(job.createdAt) }}</td>
               <td class="col-actions">

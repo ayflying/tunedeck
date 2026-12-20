@@ -332,6 +332,13 @@ func (s *JobService) fillOutputSize(job *model.TrainJob) {
 		return
 	}
 	job.OutputSizeBytes = calcDirSize(absDir)
+	job.ArchiveSizeBytes = 0
+	if job.Status == consts.JobStatusSucceeded {
+		entries, err := collectArchiveEntries(absDir)
+		if err == nil {
+			job.ArchiveSizeBytes = archiveSize(entries)
+		}
+	}
 }
 
 // StopForUser 停止当前用户正在运行的训练任务，或直接取消排队中的任务。

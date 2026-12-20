@@ -62,35 +62,36 @@ func DefaultHyperparams() TrainHyperparams {
 
 // TrainJob 表示归属于单个用户的训练任务记录。
 type TrainJob struct {
-	ID              string           `json:"id"`
-	UserID          int64            `json:"userId"`
-	Name            string           `json:"name"`
-	ModelName       string           `json:"modelName"`
-	ModelPath       string           `json:"modelPath"`
-	DatasetID       string           `json:"datasetId"`
-	DatasetIDsJSON  string           `json:"-"`
-	DatasetIDs      []string         `json:"datasetIds"`
-	DatasetName     string           `json:"datasetName"`
+	ID                   string           `json:"id"`
+	UserID               int64            `json:"userId"`
+	Name                 string           `json:"name"`
+	ModelName            string           `json:"modelName"`
+	ModelPath            string           `json:"modelPath"`
+	DatasetID            string           `json:"datasetId"`
+	DatasetIDsJSON       string           `json:"-"`
+	DatasetIDs           []string         `json:"datasetIds"`
+	DatasetName          string           `json:"datasetName"`
 	Stage                string           `json:"stage"`
 	FinetuningType       string           `json:"finetuningType"`
 	Template             string           `json:"template"`
 	ResumeJobID          string           `json:"resumeJobId"`
 	ResumeFromCheckpoint bool             `json:"resumeFromCheckpoint"`
 	HyperparamsJSON      string           `json:"-"`
-	Hyperparams     TrainHyperparams `json:"hyperparams"`
-	Status          string           `json:"status"`
-	Progress        float64          `json:"progress"`
-	CurrentStep     int              `json:"currentStep"`
-	TotalSteps      int              `json:"totalSteps"`
-	CurrentLoss     float64          `json:"currentLoss"`
-	OutputRelDir    string           `json:"outputRelDir"`
-	OutputSizeBytes int64            `json:"outputSizeBytes"`
-	LogRelPath      string           `json:"logRelPath"`
-	ErrorMessage    string           `json:"errorMessage"`
-	StartedAt       *time.Time       `json:"startedAt"`
-	FinishedAt      *time.Time       `json:"finishedAt"`
-	CreatedAt       time.Time        `json:"createdAt"`
-	UpdatedAt       time.Time        `json:"updatedAt"`
+	Hyperparams          TrainHyperparams `json:"hyperparams"`
+	Status               string           `json:"status"`
+	Progress             float64          `json:"progress"`
+	CurrentStep          int              `json:"currentStep"`
+	TotalSteps           int              `json:"totalSteps"`
+	CurrentLoss          float64          `json:"currentLoss"`
+	OutputRelDir         string           `json:"outputRelDir"`
+	OutputSizeBytes      int64            `json:"outputSizeBytes"`
+	ArchiveSizeBytes     int64            `json:"archiveSizeBytes"`
+	LogRelPath           string           `json:"logRelPath"`
+	ErrorMessage         string           `json:"errorMessage"`
+	StartedAt            *time.Time       `json:"startedAt"`
+	FinishedAt           *time.Time       `json:"finishedAt"`
+	CreatedAt            time.Time        `json:"createdAt"`
+	UpdatedAt            time.Time        `json:"updatedAt"`
 }
 
 // BaseModel 表示扫描到的可用底座模型目录信息。

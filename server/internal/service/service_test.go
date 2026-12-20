@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,6 +170,25 @@ func TestJobServiceFillOutputSize(t *testing.T) {
 	svc.fillOutputSize(job)
 	if job.OutputSizeBytes != 1280 {
 		t.Fatalf("期望统计产物总大小 1280 字节，实际: %d", job.OutputSizeBytes)
+	}
+	if job.ArchiveSizeBytes != 0 {
+		t.Fatal("未完成任务不应显示下载大小")
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "训练配置.json"), make([]byte, 512), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	job.Status = consts.JobStatusSucceeded
+	svc.fillOutputSize(job)
+	entries, err := collectArchiveEntries(jobDir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("应只导出权重与配置，实际: %+v, %v", entries, err)
+	}
+	var buf bytes.Buffer
+	if err := StreamArtifactsArchive(&buf, entries); err != nil {
+		t.Fatal(err)
+	}
+	if job.ArchiveSizeBytes != int64(buf.Len()) {
+		t.Fatalf("列表大小 %d 与实际 ZIP %d 不符", job.ArchiveSizeBytes, buf.Len())
 	}
 }
 

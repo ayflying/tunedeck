@@ -109,7 +109,7 @@ const allRows = computed<UnifiedArtifactRow[]>(() => {
       name: job.name,
       modelName: job.modelName,
       createdAt: job.createdAt,
-      sizeBytes: job.outputSizeBytes || 0,
+      sizeBytes: job.archiveSizeBytes || 0,
       job,
     })
   }

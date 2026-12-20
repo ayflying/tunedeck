@@ -55,6 +55,7 @@ export interface TrainJob {
   currentLoss: number
   outputRelDir: string
   outputSizeBytes?: number
+  archiveSizeBytes?: number
   logRelPath: string
   errorMessage: string
   startedAt: string | null
