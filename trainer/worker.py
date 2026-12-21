@@ -59,6 +59,32 @@ class TrainerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _stream_compare(self) -> None:
+        def emit(event: dict[str, Any]) -> None:
+            self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.wfile.flush()
+
+        # 不预知响应长度，以关闭连接标识 EOF。同步写入断开时直接退出推理。
+        self.close_connection = True
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.connection.settimeout(30)
+            try:
+                payload = self._read_json()
+                result = compare_engine.run_compare(payload, is_training_active=bool(manager.active_job_id), emit=emit)
+            except (ConnectionError, TimeoutError):
+                raise
+            except Exception as exc:
+                emit({"type": "error", "message": str(exc)})
+                return
+            emit({"type": "done", "result": result})
+        except (ConnectionError, TimeoutError):
+            return
+
     def do_GET(self) -> None:  # noqa: N802
         if not self._authorized():
             return
@@ -144,6 +170,10 @@ class TrainerHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if parsed.path == "/compare/stream":
+            self._stream_compare()
             return
 
         if parsed.path == "/compare/run":

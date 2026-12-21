@@ -23,7 +23,8 @@ export function saveToken(token: string): void {
   }
 }
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+// 流式请求复用鉴权和登录失效处理，但不能预先消费成功响应的正文。
+export async function requestRaw(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   const token = getSavedToken()
   if (token) {
@@ -39,7 +40,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     credentials: 'include',
   })
 
-  const payload = (await resp.json().catch(() => null)) as ApiEnvelope<T> | null
+  if (resp.ok) return resp
+  const payload = await resp.json().catch(() => null)
   if (resp.status === 401) {
     saveToken('')
     if (unauthorizedHandler) {
@@ -47,7 +49,13 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     }
     throw new Error(payload?.message || '登录已失效，请重新登录')
   }
-  if (!resp.ok || !payload || payload.code !== 0) {
+  throw new Error(payload?.message || `请求失败 (${resp.status})`)
+}
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const resp = await requestRaw(path, init)
+  const payload = (await resp.json().catch(() => null)) as ApiEnvelope<T> | null
+  if (!payload || payload.code !== 0) {
     throw new Error(payload?.message || `请求失败 (${resp.status})`)
   }
   return payload.data

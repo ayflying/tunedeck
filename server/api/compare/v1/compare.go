@@ -21,7 +21,18 @@ type CompareStatusRes struct {
 }
 
 type CompareRunReq struct {
-	g.Meta         `path:"/compare/run" method:"post" tags:"效果对比" summary:"执行原始底座与微调 LoRA 的单轮/多轮长对话对比"`
+	g.Meta `path:"/compare/run" method:"post" tags:"效果对比" summary:"执行原始底座与微调 LoRA 的单轮/多轮长对话对比"`
+	CompareParams
+}
+
+type CompareStreamReq struct {
+	g.Meta `path:"/compare/stream" method:"post" tags:"效果对比" summary:"逐段返回模型思考与回答"`
+	CompareParams
+}
+
+type CompareStreamRes struct{}
+
+type CompareParams struct {
 	JobID          string                         `json:"jobId" v:"required#请选择已完成的微调任务"`
 	Prompt         string                         `json:"prompt" v:"required|max-length:8000#请输入测试提示词|提示词最多 8000 字"`
 	SystemPrompt   string                         `json:"systemPrompt" v:"max-length:4000#系统提示词最多 4000 字"`

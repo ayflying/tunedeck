@@ -25,7 +25,7 @@ func Response(r *ghttp.Request) {
 	r.Middleware.Next()
 
 	// 若路由已直接写入二进制流/文件下载或原始响应，则不再覆盖。
-	if r.Response.BufferLength() > 0 || r.Response.Status >= 300 && r.Response.Status < 400 {
+	if r.Response.BufferLength() > 0 || r.Response.BytesWritten() > 0 || r.Response.Status >= 300 && r.Response.Status < 400 {
 		return
 	}
 

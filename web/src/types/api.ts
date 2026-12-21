@@ -295,6 +295,7 @@ export interface CompareStatus {
 }
 
 export interface CompareOutput {
+  thinking?: string
   reply: string
   promptTokens?: number
   historyMessages?: number

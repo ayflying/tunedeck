@@ -126,18 +126,18 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 	return c.doJSONWithClient(ctx, c.httpCli, method, path, body, out)
 }
 
-func (c *Client) doJSONWithClient(ctx context.Context, cli *http.Client, method, path string, body any, out any) error {
+func (c *Client) sendJSON(ctx context.Context, cli *http.Client, method, path string, body any) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return gerror.Wrap(err, "序列化 trainer 请求体失败")
+			return nil, gerror.Wrap(err, "序列化 trainer 请求体失败")
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
-		return gerror.Wrap(err, "构建 trainer HTTP 请求失败")
+		return nil, gerror.Wrap(err, "构建 trainer HTTP 请求失败")
 	}
 	req.Header.Set(consts.InternalTokenHeader, c.token)
 	if body != nil {
@@ -146,10 +146,21 @@ func (c *Client) doJSONWithClient(ctx context.Context, cli *http.Client, method,
 
 	resp, err := cli.Do(req)
 	if err != nil {
-		return gerror.Wrapf(err, "请求训练器 %s 失败", path)
+		return nil, gerror.Wrapf(err, "请求训练器 %s 失败", path)
+	}
+	return resp, nil
+}
+
+func (c *Client) doJSONWithClient(ctx context.Context, cli *http.Client, method, path string, body any, out any) error {
+	resp, err := c.sendJSON(ctx, cli, method, path, body)
+	if err != nil {
+		return err
 	}
 	defer resp.Body.Close()
+	return decodeResponse(resp, out)
+}
 
+func decodeResponse(resp *http.Response, out any) error {
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
 		return gerror.Wrap(err, "读取训练器响应失败")

@@ -40,6 +40,7 @@ type CompareRunRequest struct {
 
 // CompareOutput 单侧模型（原始底座或挂载 LoRA）的生成文本、上下文消耗与吞吐统计。
 type CompareOutput struct {
+	Thinking        string  `json:"thinking,omitempty"`
 	Reply           string  `json:"reply"`
 	PromptTokens    int     `json:"promptTokens"`
 	HistoryMessages int     `json:"historyMessages"`

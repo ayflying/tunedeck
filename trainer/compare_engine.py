@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from compare_stream import CompareStreamer, Emit
+
 
 class CompareEngine:
     """
@@ -50,7 +52,7 @@ class CompareEngine:
             self._release_locked()
             return had
 
-    def run_compare(self, payload: dict[str, Any], is_training_active: bool) -> dict[str, Any]:
+    def run_compare(self, payload: dict[str, Any], is_training_active: bool, emit: Emit | None = None) -> dict[str, Any]:
         if is_training_active:
             raise RuntimeError("当前 GPU 正在执行训练任务，请等待训练结束或先停止训练再进行对比")
 
@@ -94,6 +96,7 @@ class CompareEngine:
                 "top_p": top_p,
                 "repeat_penalty": repeat_penalty,
                 "enable_thinking": enable_thinking,
+                "emit": emit,
             }
 
             result: dict[str, Any] = {
@@ -179,6 +182,7 @@ class CompareEngine:
         top_p: float,
         repeat_penalty: float,
         enable_thinking: bool,
+        emit: Emit | None = None,
     ) -> dict[str, Any]:
         import torch
 
@@ -207,6 +211,11 @@ class CompareEngine:
         else:
             gen_params["do_sample"] = False
 
+        streamer = None
+        if emit is not None:
+            streamer = CompareStreamer(tokenizer, input_text, "tuned" if use_adapter else "base", emit)
+            gen_params["streamer"] = streamer
+
         t0 = time.perf_counter()
         with torch.inference_mode():
             if use_adapter:
@@ -218,9 +227,9 @@ class CompareEngine:
 
         new_ids = output_ids[0][input_len:]
         out_tokens = int(len(new_ids))
-        reply = tokenizer.decode(new_ids, skip_special_tokens=True).strip()
+        fields = streamer.fields if streamer else {"reply": tokenizer.decode(new_ids, skip_special_tokens=True).strip()}
         return {
-            "reply": reply,
+            **fields,
             "promptTokens": input_len,
             "historyMessages": kept_history,
             "tokens": out_tokens,

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { compareApi } from '@/api/endpoints'
+import { streamCompare } from '@/api/compareStream'
+import CompareReply from './CompareReply.vue'
 import type {
   CompareMessage,
   CompareMode,
@@ -45,6 +47,9 @@ const mode = ref<CompareMode>('compare')
 const carryContext = ref(true)
 const prompt = ref('')
 const pendingPrompt = ref('')
+const emptySide = () => ({ thinking: '', reply: '' })
+const live = ref({ base: emptySide(), tuned: emptySide() })
+let activeStream: AbortController | null = null
 const systemPrompt = ref('')
 const showAdvanced = ref(false)
 const maxNewTokens = ref(512)
@@ -124,7 +129,7 @@ function buildSideHistory(side: 'base' | 'tuned'): CompareMessage[] {
 
 async function scrollToLatest() {
   await nextTick()
-  chatEndRef.value?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  chatEndRef.value?.scrollIntoView({ block: 'end' })
 }
 
 async function loadCompareStatus() {
@@ -139,6 +144,8 @@ async function loadCompareStatus() {
 }
 
 function startNewConversation() {
+  activeStream?.abort()
+  activeStream = null
   turns.value = []
   turnSeq = 1
   errorMsg.value = ''
@@ -174,6 +181,7 @@ async function handleUnload() {
 }
 
 async function handleSend() {
+  if (running.value) return
   const cleanPrompt = prompt.value.trim()
   if (!selectedJobId.value) {
     errorMsg.value = '请先选择一个已完成的微调任务'
@@ -196,6 +204,9 @@ async function handleSend() {
 
   errorMsg.value = ''
   pendingPrompt.value = cleanPrompt
+  const controller = new AbortController()
+  activeStream = controller
+  live.value = { base: emptySide(), tuned: emptySide() }
   prompt.value = ''
   running.value = true
   elapsedSec.value = 0
@@ -205,7 +216,7 @@ async function handleSend() {
   void scrollToLatest()
 
   try {
-    const res = await compareApi.run({
+    const res = await streamCompare({
       jobId: selectedJobId.value,
       prompt: cleanPrompt,
       systemPrompt: currentSystem,
@@ -217,7 +228,15 @@ async function handleSend() {
       topP: Number.isFinite(Number(topP.value)) ? Number(topP.value) : 0.9,
       repeatPenalty: Number.isFinite(Number(repeatPenalty.value)) ? Number(repeatPenalty.value) : 1.15,
       enableThinking: enableThinking.value,
+    }, controller.signal, ({ side, field, text }) => {
+      if (controller.signal.aborted) return
+      // 仅在用户停留于底部时跟随，避免打断向上翻阅历史。
+      const end = chatEndRef.value?.getBoundingClientRect().bottom
+      live.value[side][field] += text
+      if (end != null && end <= window.innerHeight + 48) void scrollToLatest()
     })
+    controller.signal.throwIfAborted()
+    // 只提交完整轮次；半途取消或网络中断的片段不能进入下一轮上下文。
     turns.value.push({
       id: turnSeq++,
       createdAt: formatClock(new Date()),
@@ -231,15 +250,17 @@ async function handleSend() {
       base: res.base,
       tuned: res.tuned,
     })
-    pendingPrompt.value = ''
-    await loadCompareStatus()
-    void scrollToLatest()
   } catch (err) {
+    if (controller !== activeStream) return
     // 失败时把用户刚才发的内容还原回输入框，方便直接重试
     prompt.value = cleanPrompt
-    pendingPrompt.value = ''
-    errorMsg.value = err instanceof Error ? err.message : '对比推理执行失败'
+    errorMsg.value = controller.signal.aborted ? '已停止接收，本轮未加入对话历史。'
+      : err instanceof TypeError ? '对比连接失败或中断，请重试'
+      : err instanceof Error ? err.message : '对比推理执行失败'
   } finally {
+    if (controller === activeStream) void loadCompareStatus()
+    activeStream = null
+    pendingPrompt.value = ''
     running.value = false
     if (elapsedTimer !== null) {
       window.clearInterval(elapsedTimer)
@@ -280,6 +301,7 @@ watch(
     if (selectedJobId.value && list.some((j) => j.id === selectedJobId.value)) {
       return
     }
+    if (selectedJobId.value) startNewConversation()
     selectedJobId.value = list[0]?.id ?? ''
   },
   { immediate: true },
@@ -293,6 +315,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  activeStream?.abort()
+  activeStream = null
   if (elapsedTimer !== null) window.clearInterval(elapsedTimer)
   if (statusTimer !== null) window.clearInterval(statusTimer)
 })
@@ -527,7 +551,7 @@ onUnmounted(() => {
                   </button>
                 </div>
               </header>
-              <div class="reply-body">{{ turn.base.reply || '（模型未输出内容）' }}</div>
+              <CompareReply :output="turn.base" />
             </article>
 
             <article v-if="turn.tuned" class="reply-card tuned-card">
@@ -553,13 +577,13 @@ onUnmounted(() => {
                   </button>
                 </div>
               </header>
-              <div class="reply-body">{{ turn.tuned.reply || '（模型未输出内容）' }}</div>
+              <CompareReply :output="turn.tuned" />
             </article>
           </div>
         </section>
 
         <!-- 当前生成中的实时占位轮次 -->
-        <section v-if="running" class="panel turn-card pending-card">
+        <section v-if="running" class="panel turn-card pending-card" aria-busy="true">
           <div class="turn-user-bar">
             <div class="turn-user-left">
               <span class="round-num mono">第 {{ turns.length + 1 }} 轮</span>
@@ -573,19 +597,18 @@ onUnmounted(() => {
                 <span class="reply-title">原始底座（未微调）</span>
                 <span class="badge badge-neutral">推理中</span>
               </div>
-              <div class="reply-body muted-text">正在携带原始底座上下文生成回复…</div>
+              <CompareReply :output="live.base" pending />
             </div>
             <div v-if="mode === 'compare' || mode === 'tuned'" class="reply-card tuned-card">
               <div class="reply-head">
                 <span class="reply-title">微调后（挂载 LoRA）</span>
                 <span class="badge badge-running">推理中</span>
               </div>
-              <div class="reply-body muted-text">正在携带微调版上下文生成回复…</div>
+              <CompareReply :output="live.tuned" pending />
             </div>
           </div>
         </section>
 
-        <div ref="chatEndRef" />
       </div>
 
       <!-- 底部多轮对话输入区 -->
@@ -634,30 +657,31 @@ onUnmounted(() => {
           @keydown="handleKeydown"
         />
 
-        <div v-if="errorMsg" class="alert-err" style="margin-top: 10px">{{ errorMsg }}</div>
+        <div v-if="errorMsg" role="alert" class="alert-err" style="margin-top: 10px">{{ errorMsg }}</div>
 
         <div class="composer-footer">
           <div class="sub">
             <template v-if="running">
-              正在 GPU 上双通道推理（已耗时 <strong class="mono">{{ elapsedSec }}s</strong>，首次冷加载约 20~40 秒，后续秒切）…
+              {{ modeLabels[mode] }} · 已耗时 <strong class="mono">{{ elapsedSec }}s</strong>，首次加载可能需要较长时间。
             </template>
             <template v-else>
               {{ modeLabels[mode] }} · max_tokens={{ maxNewTokens }} · temp={{ temperature }} · repeat={{ repeatPenalty }} · 快捷键 Ctrl + Enter
             </template>
           </div>
 
+          <button v-if="running" type="button" class="btn btn-danger" @click="activeStream?.abort()">停止接收</button>
           <button
+            v-else
             type="button"
             class="btn btn-primary"
-            :class="{ 'is-loading': running }"
-            :disabled="running || trainingActive || !prompt.trim()"
+            :disabled="trainingActive || !prompt.trim()"
             @click="handleSend"
           >
-            <span v-if="running" class="btn-spinner" aria-hidden="true" />
-            {{ running ? `生成中 (${elapsedSec}s)…` : turns.length === 0 ? '发送首轮对比' : '继续对话对比' }}
+            {{ turns.length === 0 ? '发送首轮对比' : '继续对话对比' }}
           </button>
         </div>
       </section>
+      <div ref="chatEndRef" />
     </template>
   </div>
 </template>
@@ -933,20 +957,6 @@ onUnmounted(() => {
 .copy-btn:hover {
   background: var(--bg-recessed);
   color: var(--ink-primary);
-}
-
-.reply-body {
-  padding: 14px 16px;
-  font-size: 14px;
-  line-height: 1.72;
-  white-space: pre-wrap;
-  word-break: break-word;
-  min-height: 104px;
-  color: var(--ink-primary);
-}
-
-.muted-text {
-  color: var(--ink-muted);
 }
 
 .composer-box {

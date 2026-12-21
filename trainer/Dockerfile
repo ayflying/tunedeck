@@ -45,7 +45,7 @@ RUN set -eux; \
     rm -rf /tmp/llama-bin /tmp/llama-bin.tar.gz /tmp/llama-src /tmp/llama-src.tar.gz
 
 # 3. 最后拷贝轻量 Python 业务逻辑，后续迭代仅重建几十 KB 的顶层
-COPY worker.py job_runner.py gpu_probe.py compare_engine.py export_manager.py export_runner.py model_downloader.py download_runner.py entrypoint.sh ./
+COPY worker.py job_runner.py gpu_probe.py compare_engine.py compare_stream.py export_manager.py export_runner.py model_downloader.py download_runner.py entrypoint.sh ./
 RUN chmod +x /app/trainer/entrypoint.sh
 
 ENV PYTHONUNBUFFERED=1

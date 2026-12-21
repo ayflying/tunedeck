@@ -89,6 +89,17 @@ func (s *CompareService) Status(ctx context.Context, userID int64) (*CompareStat
 
 // Run 校验任务归属与 LoRA 产物后，驱动 trainer 产出原始底座与微调版的对比结果。
 func (s *CompareService) Run(ctx context.Context, userID int64, in CompareRunInput) (*CompareRunResult, error) {
+	return s.generate(ctx, userID, in, s.trainer.CompareRun)
+}
+
+func (s *CompareService) Stream(ctx context.Context, userID int64, in CompareRunInput, emit func(trainerclient.CompareDelta) error) (*CompareRunResult, error) {
+	return s.generate(ctx, userID, in, func(ctx context.Context, req trainerclient.CompareRunRequest) (*trainerclient.CompareRunResp, error) {
+		return s.trainer.CompareStream(ctx, req, emit)
+	})
+}
+
+// 两种传输方式共用同一套用户归属、历史裁剪与参数校验。
+func (s *CompareService) generate(ctx context.Context, userID int64, in CompareRunInput, run func(context.Context, trainerclient.CompareRunRequest) (*trainerclient.CompareRunResp, error)) (*CompareRunResult, error) {
 	job, err := s.jobs.GetForUser(ctx, userID, strings.TrimSpace(in.JobID))
 	if err != nil {
 		return nil, err
@@ -112,7 +123,7 @@ func (s *CompareService) Run(ctx context.Context, userID int64, in CompareRunInp
 	}
 
 	norm := normalizeCompareParams(in)
-	resp, err := s.trainer.CompareRun(ctx, trainerclient.CompareRunRequest{
+	resp, err := run(ctx, trainerclient.CompareRunRequest{
 		JobID:            job.ID,
 		ModelPath:        job.ModelPath,
 		AdapterRelDir:    job.OutputRelDir,
