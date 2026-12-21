@@ -4,6 +4,7 @@ import { datasetApi } from '@/api/endpoints'
 import { formatBytes, formatTime } from '@/api/http'
 import AiConfigCard from '@/components/AiConfigCard.vue'
 import AppModal from '@/components/AppModal.vue'
+import DistillWizard from '@/components/DistillWizard.vue'
 import SmartImportPanel from '@/components/SmartImportPanel.vue'
 import type { Dataset } from '@/types/api'
 
@@ -28,7 +29,8 @@ const message = ref('')
 const errorMsg = ref('')
 const previewDataset = ref<Dataset | null>(null)
 
-// 批量合并选择状态
+// 蒸馏可以混合不同阶段的资料，合并仍要求同阶段。
+const distillSources = ref<Dataset[]>([])
 const selectedIds = ref<string[]>([])
 const mergeName = ref('')
 const mergeDeduplicate = ref(true)
@@ -38,10 +40,7 @@ const selectedDatasets = computed(() =>
   props.datasets.filter((d) => selectedIds.value.includes(d.id)),
 )
 
-const selectedStage = computed<'pt' | 'sft' | null>(() => {
-  if (selectedDatasets.value.length === 0) return null
-  return selectedDatasets.value[0].format === 'text' ? 'pt' : 'sft'
-})
+const mixedStages = computed(() => new Set(selectedDatasets.value.map(d => d.format === 'text')).size > 1)
 
 const selectedTotalSamples = computed(() =>
   selectedDatasets.value.reduce((acc, d) => acc + d.sampleCount, 0),
@@ -55,14 +54,7 @@ watch(
   },
 )
 
-function isMergeDisabled(ds: Dataset): boolean {
-  if (!selectedStage.value) return false
-  const dsStage = ds.format === 'text' ? 'pt' : 'sft'
-  return dsStage !== selectedStage.value
-}
-
 function toggleSelect(ds: Dataset) {
-  if (isMergeDisabled(ds)) return
   const idx = selectedIds.value.indexOf(ds.id)
   if (idx >= 0) {
     selectedIds.value.splice(idx, 1)
@@ -78,7 +70,7 @@ function clearSelection() {
 }
 
 async function handleMerge() {
-  if (selectedIds.value.length < 2) {
+  if (selectedIds.value.length < 2 || mixedStages.value) {
     errorMsg.value = '请至少勾选 2 个同阶段数据集后再合并'
     return
   }
@@ -203,7 +195,7 @@ function formatStageHint(format: string): string {
         <div>
           <h2>我的数据集（{{ datasets.length }}）</h2>
           <p class="desc">
-            严格按当前账号隔离存储；已有标准 <code>.jsonl</code> / <code>.json</code> 也可直接上传或导入内置示例。
+            数据仅当前账号可见。勾选 1–12 份资料可进行项目知识蒸馏；同阶段数据集还可合并。
           </p>
         </div>
         <div class="head-actions">
@@ -256,10 +248,14 @@ function formatStageHint(format: string): string {
 
       <div v-if="selectedIds.length > 0" class="merge-bar">
         <div class="merge-summary">
-          <strong>已勾选 {{ selectedIds.length }} 份{{ selectedStage === 'pt' ? ' PT ' : ' SFT ' }}数据集</strong>
-          <span class="sub-file mono">（合计 {{ selectedTotalSamples }} 条样本，仅同阶段可合并）</span>
+          <strong>已勾选 {{ selectedIds.length }} 份数据集，合计 {{ selectedTotalSamples }} 条样本</strong>
+          <span v-if="mixedStages" class="sub-file">PT 和 SFT 可混合蒸馏，不可合并。</span>
+          <span v-if="selectedIds.length > 12" class="sub-file">每次蒸馏最多选 12 份。</span>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="merging || selectedIds.length > 12"
+            @click="distillSources = [...selectedDatasets]">项目知识蒸馏</button>
+          <button type="button" class="btn btn-sm" :disabled="merging" @click="clearSelection">取消勾选</button>
         </div>
-        <div class="merge-controls">
+        <div v-if="!mixedStages && selectedIds.length >= 2" class="merge-controls">
           <input
             v-model="mergeName"
             class="input merge-name-input"
@@ -282,9 +278,6 @@ function formatStageHint(format: string): string {
           >
             <span v-if="merging" class="btn-spinner" aria-hidden="true" />
             {{ merging ? '合并中…' : `合并所选（${selectedIds.length}）` }}
-          </button>
-          <button type="button" class="btn btn-sm" :disabled="merging" @click="clearSelection">
-            取消勾选
           </button>
         </div>
       </div>
@@ -310,14 +303,14 @@ function formatStageHint(format: string): string {
             <tr
               v-for="ds in datasets"
               :key="ds.id"
-              :class="{ 'row-disabled': isMergeDisabled(ds) }"
             >
               <td>
                 <input
                   type="checkbox"
                   :checked="selectedIds.includes(ds.id)"
-                  :disabled="isMergeDisabled(ds)"
-                  :title="isMergeDisabled(ds) ? '仅支持勾选同阶段（全 PT 或全 SFT）数据集合并' : '勾选参与合并'"
+                  :disabled="merging"
+                  :aria-label="`勾选数据集 ${ds.name}`"
+                  title="勾选参与项目知识蒸馏或同阶段合并"
                   @change="toggleSelect(ds)"
                 />
               </td>
@@ -370,6 +363,8 @@ function formatStageHint(format: string): string {
       </div>
     </section>
 
+    <DistillWizard v-if="distillSources.length" :datasets="distillSources"
+      @close="distillSources = []" @saved="emit('changed')" />
     <AppModal
       :open="Boolean(previewDataset)"
       :title="previewDataset ? `样本预览：${previewDataset.name}（前 3 条）` : ''"
@@ -523,10 +518,6 @@ function formatStageHint(format: string): string {
   font-size: 12.5px;
   color: var(--ink-secondary);
   cursor: pointer;
-}
-
-.row-disabled {
-  opacity: 0.5;
 }
 
 .empty-box {

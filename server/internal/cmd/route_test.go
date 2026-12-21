@@ -51,6 +51,8 @@ func TestRouteRegistrationNoConflict(t *testing.T) {
 	}
 	for _, required := range []string{
 		"POST:/api/v1/datasets/merge",
+		"POST:/api/v1/datasets/distill/scan",
+		"POST:/api/v1/datasets/distill/generate",
 		"GET:/api/v1/datasets/{id}/download",
 		"GET:/api/v1/exports",
 		"POST:/api/v1/exports",
