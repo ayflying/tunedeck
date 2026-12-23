@@ -23,12 +23,18 @@ import (
 // DatasetService 管理用户私有数据集的上传、解析校验、示例导入与清理。
 // 隔离策略：磁盘按 <dataDir>/users/<userId>/<datasetId>.jsonl 物理隔离，数据库按 user_id 逻辑隔离。
 type DatasetService struct {
-	cfg      *config.AppConfig
-	datasets *store.DatasetStore
+	cfg        *config.AppConfig
+	datasets   *store.DatasetStore
+	sourceRepo DatasetSourceRepo
 }
 
 func NewDatasetService(cfg *config.AppConfig, datasets *store.DatasetStore) *DatasetService {
 	return &DatasetService{cfg: cfg, datasets: datasets}
+}
+
+// SetSourceRepo 注入样本原文指纹溯源仓库（用于保存与合并阶段按原文指纹去重及溯源继承）。
+func (s *DatasetService) SetSourceRepo(repo DatasetSourceRepo) {
+	s.sourceRepo = repo
 }
 
 // ListByUser 返回当前用户自己的全部数据集。
@@ -75,6 +81,19 @@ func (s *DatasetService) SaveNormalized(
 	count int,
 	preview []json.RawMessage,
 ) (*model.Dataset, error) {
+	return s.SaveNormalizedWithSources(ctx, userID, name, filename, format, normalized, count, preview, nil)
+}
+
+// SaveNormalizedWithSources 将已标准化校验好的 JSONL 落盘入库，并同步写入行级原文指纹溯源记录。
+func (s *DatasetService) SaveNormalizedWithSources(
+	ctx context.Context,
+	userID int64,
+	name, filename, format string,
+	normalized []byte,
+	count int,
+	preview []json.RawMessage,
+	sources []model.DatasetSampleSource,
+) (*model.Dataset, error) {
 	datasetID := uuid.NewString()
 	cleanName := strings.TrimSpace(name)
 	if cleanName == "" {
@@ -114,6 +133,25 @@ func (s *DatasetService) SaveNormalized(
 	if err != nil {
 		_ = os.Remove(absPath)
 		return nil, err
+	}
+
+	if s.sourceRepo != nil && len(sources) > 0 {
+		stage := datasetStageFromFormat(ds.Format)
+		rows := make([]model.DatasetSampleSource, len(sources))
+		for i, src := range sources {
+			src.DatasetID = ds.ID
+			src.UserID = userID
+			if strings.TrimSpace(src.Stage) == "" {
+				src.Stage = stage
+			}
+			rows[i] = src
+		}
+		if insertErr := s.sourceRepo.BatchInsert(ctx, rows); insertErr != nil {
+			// 回滚刚创建的数据集与文件，避免产生丢失指纹溯源的脏数据。
+			_, _ = s.datasets.DeleteForUser(ctx, ds.ID, userID)
+			_ = os.Remove(absPath)
+			return nil, insertErr
+		}
 	}
 	return ds, nil
 }

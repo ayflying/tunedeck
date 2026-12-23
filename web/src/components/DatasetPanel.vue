@@ -90,7 +90,11 @@ async function handleMerge() {
       deduplicate: mergeDeduplicate.value,
       deleteSources: mergeDeleteSources.value,
     })
-    message.value = `已合并生成数据集「${res.dataset.name}」（共 ${res.dataset.sampleCount} 条 · ${res.dataset.format}）。`
+    const dedupHint =
+      res.removedDuplicates && res.removedDuplicates > 0
+        ? `，已自动去重 ${res.removedDuplicates} 条`
+        : ''
+    message.value = `已合并生成数据集「${res.dataset.name}」（共 ${res.dataset.sampleCount} 条 · ${res.dataset.format}${dedupHint}）。`
     clearSelection()
     emit('changed')
   } catch (err) {
@@ -261,9 +265,12 @@ function formatStageHint(format: string): string {
             class="input merge-name-input"
             placeholder="新数据集名称（留空自动命名）"
           />
-          <label class="check-opt">
+          <label
+            class="check-opt"
+            title="按原文切片指纹与样本内容自动去重：同一段原文即使被 AI 多次润色为不同问答，也能识别并按最新数据集优先保留"
+          >
             <input v-model="mergeDeduplicate" type="checkbox" />
-            <span>按内容去重</span>
+            <span>按原文指纹与内容去重</span>
           </label>
           <label class="check-opt">
             <input v-model="mergeDeleteSources" type="checkbox" />

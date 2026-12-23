@@ -22,7 +22,8 @@ type UploadDatasetReq struct {
 }
 
 type DatasetRes struct {
-	Dataset *model.Dataset `json:"dataset"`
+	Dataset           *model.Dataset `json:"dataset"`
+	RemovedDuplicates int            `json:"removedDuplicates,omitempty"`
 }
 
 type ImportSampleReq struct {

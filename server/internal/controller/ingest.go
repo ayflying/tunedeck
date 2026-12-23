@@ -163,10 +163,11 @@ func (c *IngestController) RePreview(ctx context.Context, req *datasetv1.RePrevi
 		return nil, err
 	}
 	analysis, err := c.ingestSvc.RePreview(ctx, user.ID, req.ID, service.RePreviewInput{
-		Stage:        req.Stage,
-		Instruction:  req.Instruction,
-		SystemPrompt: req.SystemPrompt,
-		UseAI:        req.UseAI,
+		Stage:          req.Stage,
+		Instruction:    req.Instruction,
+		SystemPrompt:   req.SystemPrompt,
+		UseAI:          req.UseAI,
+		SkipDuplicates: req.SkipDuplicates,
 	})
 	if err != nil {
 		return nil, err
@@ -180,12 +181,13 @@ func (c *IngestController) StartConvert(ctx context.Context, req *datasetv1.Star
 		return nil, err
 	}
 	tasks, err := c.ingestSvc.StartConvertBatch(ctx, user.ID, req.ID, service.StartConvertInput{
-		Name:         req.Name,
-		Stage:        req.Stage,
-		Instruction:  req.Instruction,
-		SystemPrompt: req.SystemPrompt,
-		UseAI:        req.UseAI,
-		MaxChunks:    req.MaxChunks,
+		Name:           req.Name,
+		Stage:          req.Stage,
+		Instruction:    req.Instruction,
+		SystemPrompt:   req.SystemPrompt,
+		UseAI:          req.UseAI,
+		MaxChunks:      req.MaxChunks,
+		SkipDuplicates: req.SkipDuplicates,
 	})
 	if err != nil {
 		return nil, err

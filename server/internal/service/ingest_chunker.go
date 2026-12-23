@@ -10,12 +10,13 @@ const (
 	defaultChunkTargetChars = 5200
 )
 
-// SourceChunk 表示切分后的单个可训练/可合成文本块，保留来源路径上下文。
+// SourceChunk 表示切分后的单个可训练/可合成文本块，保留来源路径上下文与归一化原文指纹。
 type SourceChunk struct {
 	Index      int    `json:"index"`
 	SourcePath string `json:"sourcePath"`
 	Kind       string `json:"kind"`
 	Content    string `json:"content"`
+	SourceHash string `json:"sourceHash,omitempty"`
 }
 
 // buildSourceChunks 将采集文档全量按换行边界切分为适合 PT 训练或 AI SFT 合成的片段。
@@ -29,11 +30,13 @@ func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
 	for _, doc := range docs {
 		// Git 提交记录本身已是高度凝练的“需求 + Diff”单元，尽量保持完整单块不拆碎。
 		if doc.Kind == "commit" {
+			content := strings.TrimSpace(truncateText(doc.Content, 6000))
 			chunks = append(chunks, SourceChunk{
 				Index:      len(chunks),
 				SourcePath: doc.Path,
 				Kind:       doc.Kind,
-				Content:    strings.TrimSpace(truncateText(doc.Content, 6000)),
+				Content:    content,
+				SourceHash: computeChunkSourceHash(doc.Kind, content),
 			})
 			continue
 		}
@@ -44,11 +47,13 @@ func buildSourceChunks(docs []SourceDoc, targetChars int) []SourceChunk {
 			if len(bodyParts) > 1 {
 				text = fmt.Sprintf("%s (part %d/%d)\n%s", header, partIdx+1, len(bodyParts), part)
 			}
+			content := strings.TrimSpace(text)
 			chunks = append(chunks, SourceChunk{
 				Index:      len(chunks),
 				SourcePath: doc.Path,
 				Kind:       doc.Kind,
-				Content:    strings.TrimSpace(text),
+				Content:    content,
+				SourceHash: computeChunkSourceHash(doc.Kind, content),
 			})
 		}
 	}

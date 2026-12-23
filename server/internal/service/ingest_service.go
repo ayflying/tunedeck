@@ -14,6 +14,7 @@ import (
 
 	"github.com/gogf/gf/v2/errors/gcode"
 	"github.com/gogf/gf/v2/errors/gerror"
+	"github.com/gogf/gf/v2/frame/g"
 	"github.com/google/uuid"
 
 	"tunedeck/server/internal/config"
@@ -22,6 +23,7 @@ import (
 
 type ingestDatasetSaver interface {
 	SaveNormalized(ctx context.Context, userID int64, name, filename, format string, normalized []byte, count int, preview []json.RawMessage) (*model.Dataset, error)
+	SaveNormalizedWithSources(ctx context.Context, userID int64, name, filename, format string, normalized []byte, count int, preview []json.RawMessage, sources []model.DatasetSampleSource) (*model.Dataset, error)
 }
 
 // AnalyzeIngestInput 表示一次智能资料分析的输入参数（支持文件/ZIP、Git 仓库、网页链接三类来源）。
@@ -57,6 +59,9 @@ type IngestAnalysisView struct {
 	TotalChunks         int               `json:"totalChunks"`
 	PtChunkCount        int               `json:"ptChunkCount"`
 	SftChunkCount       int               `json:"sftChunkCount"`
+	DuplicatePtChunks   int               `json:"duplicatePtChunks"`
+	DuplicateSftChunks  int               `json:"duplicateSftChunks"`
+	SkipDuplicates      bool              `json:"skipDuplicates"`
 	DefaultSftMaxChunks int               `json:"defaultSftMaxChunks"`
 	CommitCount         int               `json:"commitCount"`
 	SamplePaths         []string          `json:"samplePaths"`
@@ -79,20 +84,22 @@ type IngestAnalysisView struct {
 
 // RePreviewInput 表示用户在界面上手动纠正模式、修改提示词或说明后重新试转预览的参数。
 type RePreviewInput struct {
-	Stage        string
-	Instruction  string
-	SystemPrompt string
-	UseAI        *bool
+	Stage          string
+	Instruction    string
+	SystemPrompt   string
+	UseAI          *bool
+	SkipDuplicates *bool
 }
 
 // StartConvertInput 表示用户确认方案后发起全量转换的参数。
 type StartConvertInput struct {
-	Name         string
-	Stage        string
-	Instruction  string
-	SystemPrompt string
-	UseAI        *bool
-	MaxChunks    int // 可选：最大处理切片数，<=0 表示不限制、处理全部切片
+	Name           string
+	Stage          string
+	Instruction    string
+	SystemPrompt   string
+	UseAI          *bool
+	MaxChunks      int   // 可选：最大处理切片数，<=0 表示不限制、处理全部切片
+	SkipDuplicates *bool // 可选：是否跳过历史已采集过的重复原文切片（默认 true，直接省 AI Token）
 }
 
 // IngestTaskSnapshot 描述一个异步资料格式化任务的实时进度与日志。
@@ -125,22 +132,24 @@ type ingestSession struct {
 	Summary      *CollectSummary
 	Chunks       []SourceChunk
 	CommitCount  int
-	Instruction  string
-	SystemPrompt string
-	Stage        string
-	UseAI        bool
-	CreatedAt    time.Time
+	Instruction    string
+	SystemPrompt   string
+	Stage          string
+	UseAI          bool
+	SkipDuplicates bool
+	CreatedAt      time.Time
 }
 
 // IngestService 负责多来源资料采集、AI 智能分类推荐、试转预览以及持久化队列异步入库。
 // 所有分析会话与转换任务严格按 user_id 隔离，任务队列与切片断点持久化在 DB 与磁盘中以防重启丢失。
 type IngestService struct {
-	cfg      *config.AppConfig
-	datasets ingestDatasetSaver
-	ai       *AIService
-	repo     IngestTaskRepo
-	webCli   *http.Client
-	wakeCh   chan struct{}
+	cfg        *config.AppConfig
+	datasets   ingestDatasetSaver
+	sourceRepo DatasetSourceRepo
+	ai         *AIService
+	repo       IngestTaskRepo
+	webCli     *http.Client
+	wakeCh     chan struct{}
 
 	mu            sync.RWMutex
 	sessions      map[string]*ingestSession
@@ -148,13 +157,18 @@ type IngestService struct {
 }
 
 func NewIngestService(cfg *config.AppConfig, datasets *DatasetService, ai *AIService, repo IngestTaskRepo) *IngestService {
-	var saver ingestDatasetSaver
+	var (
+		saver      ingestDatasetSaver
+		sourceRepo DatasetSourceRepo
+	)
 	if datasets != nil {
 		saver = datasets
+		sourceRepo = datasets.sourceRepo
 	}
 	return &IngestService{
 		cfg:           cfg,
 		datasets:      saver,
+		sourceRepo:    sourceRepo,
 		ai:            ai,
 		repo:          repo,
 		webCli:        &http.Client{Timeout: 30 * time.Second},
@@ -162,6 +176,11 @@ func NewIngestService(cfg *config.AppConfig, datasets *DatasetService, ai *AISer
 		sessions:      make(map[string]*ingestSession),
 		activeCancels: make(map[string]context.CancelFunc),
 	}
+}
+
+// SetSourceRepo 注入样本原文指纹溯源仓库（用于采集前跳重省 Token）。
+func (s *IngestService) SetSourceRepo(repo DatasetSourceRepo) {
+	s.sourceRepo = repo
 }
 
 // Analyze 采集用户资料（文件/ZIP/Git/网页），结合用户说明调用 AI 推荐训练模式并试转 3 条预览。
@@ -271,19 +290,20 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 	}
 
 	session := &ingestSession{
-		ID:           uuid.NewString(),
-		UserID:       userID,
-		Name:         name,
-		SourceType:   srcType,
-		SourceLabel:  sourceLabel,
-		Summary:      summary,
-		Chunks:       chunks,
-		CommitCount:  commitCount,
-		Instruction:  instruction,
-		SystemPrompt: sysPrompt,
-		Stage:        stage,
-		UseAI:        useAI,
-		CreatedAt:    time.Now(),
+		ID:             uuid.NewString(),
+		UserID:         userID,
+		Name:           name,
+		SourceType:     srcType,
+		SourceLabel:    sourceLabel,
+		Summary:        summary,
+		Chunks:         chunks,
+		CommitCount:    commitCount,
+		Instruction:    instruction,
+		SystemPrompt:   sysPrompt,
+		Stage:          stage,
+		UseAI:          useAI,
+		SkipDuplicates: true,
+		CreatedAt:      time.Now(),
 	}
 
 	s.mu.Lock()
@@ -291,8 +311,9 @@ func (s *IngestService) Analyze(ctx context.Context, userID int64, in AnalyzeIng
 	s.sessions[session.ID] = session
 	s.mu.Unlock()
 
-	previews, ptPreviews, warning := s.buildPreviewSamples(ctx, session, stage, instruction, sysPrompt, useAI)
-	return s.toAnalysisView(session, stage, reason, sysPrompt, instruction, aiUsed, useAI, previews, ptPreviews, warning), nil
+	dupInfo := s.inspectDuplicateChunks(ctx, userID, session.Chunks, instruction)
+	previews, ptPreviews, warning := s.buildPreviewSamples(ctx, session, stage, instruction, sysPrompt, useAI, session.SkipDuplicates, dupInfo)
+	return s.toAnalysisView(session, stage, reason, sysPrompt, instruction, aiUsed, useAI, session.SkipDuplicates, dupInfo, previews, ptPreviews, warning), nil
 }
 
 // RePreview 允许用户手动纠正训练模式（Both / SFT / PT）、切换 AI 润色/免 AI 直出或修改要求，立即重新试转预览。
@@ -312,15 +333,21 @@ func (s *IngestService) RePreview(ctx context.Context, userID int64, sessionID s
 	if in.UseAI != nil {
 		useAI = *in.UseAI
 	}
+	skipDuplicates := sess.SkipDuplicates
+	if in.SkipDuplicates != nil {
+		skipDuplicates = *in.SkipDuplicates
+	}
 
 	s.mu.Lock()
 	sess.Stage = stage
 	sess.Instruction = instruction
 	sess.SystemPrompt = sysPrompt
 	sess.UseAI = useAI
+	sess.SkipDuplicates = skipDuplicates
 	s.mu.Unlock()
 
-	previews, ptPreviews, warning := s.buildPreviewSamples(ctx, sess, stage, instruction, sysPrompt, useAI)
+	dupInfo := s.inspectDuplicateChunks(ctx, userID, sess.Chunks, instruction)
+	previews, ptPreviews, warning := s.buildPreviewSamples(ctx, sess, stage, instruction, sysPrompt, useAI, skipDuplicates, dupInfo)
 	reason := "已按你的手动选择调整训练模式与预览效果，确认无误后可点击开始生成。"
 	if stage == "both" {
 		reason = "当前为双数据集模式（PT + SFT）：一次提交自动拆分生成「PT 全量知识库」与「SFT 精选问答集」两份独立数据集，便于先 PT 灌库再接续 SFT 微调。"
@@ -329,7 +356,7 @@ func (s *IngestService) RePreview(ctx context.Context, userID int64, sessionID s
 	} else if !useAI && sess.CommitCount > 0 {
 		reason = fmt.Sprintf("当前为 SFT 免 AI 直出模式：直接将 %d 条 Git 提交说明与代码 Diff 转为标准对话微调样本，零 Token 消耗、秒级入库。", sess.CommitCount)
 	}
-	return s.toAnalysisView(sess, stage, reason, sysPrompt, instruction, s.ai != nil && s.ai.IsConfigured(ctx), useAI, previews, ptPreviews, warning), nil
+	return s.toAnalysisView(sess, stage, reason, sysPrompt, instruction, s.ai != nil && s.ai.IsConfigured(ctx), useAI, skipDuplicates, dupInfo, previews, ptPreviews, warning), nil
 }
 
 // classifyWithFallback 结合资料结构与 AI 判断最适合的模式：
@@ -436,13 +463,73 @@ func (s *IngestService) classifyWithFallback(
 	return stage, reason, sysPrompt, true
 }
 
+type ingestDuplicateSummary struct {
+	FreshPTChunks  []SourceChunk
+	FreshSFTChunks []SourceChunk
+	DuplicatePT    int
+	DuplicateSFT   int
+}
+
+// lookupExistingSourceHashes 按用户与训练阶段查询历史已入库数据集的原文指纹；查库异常时降级放行不阻塞主流程。
+func (s *IngestService) lookupExistingSourceHashes(
+	ctx context.Context,
+	userID int64,
+	stage string,
+	chunks []SourceChunk,
+) map[string]struct{} {
+	if s.sourceRepo == nil || len(chunks) == 0 {
+		return nil
+	}
+	hashes := collectChunkSourceHashes(chunks)
+	if len(hashes) == 0 {
+		return nil
+	}
+	existing, err := s.sourceRepo.FindExistingSourceHashes(ctx, userID, stage, hashes)
+	if err != nil {
+		g.Log().Warningf(ctx, "查询历史已采集原文指纹失败（已降级跳过去重预检）: %v", err)
+		return nil
+	}
+	return existing
+}
+
+func (s *IngestService) inspectDuplicateChunks(
+	ctx context.Context,
+	userID int64,
+	chunks []SourceChunk,
+	instruction string,
+) ingestDuplicateSummary {
+	ptChunks, sftPool := splitChunksForDualMode(chunks)
+	existingPT := s.lookupExistingSourceHashes(ctx, userID, "pt", ptChunks)
+	freshPT, dupPT := filterDuplicateChunks(ptChunks, existingPT)
+
+	existingSFT := s.lookupExistingSourceHashes(ctx, userID, "sft", sftPool)
+	freshSFT, dupSFT := filterDuplicateChunks(sftPool, existingSFT)
+
+	// 若未配置原文指纹仓库且批次内部无重复，dupPT/dupSFT 自然为 0。
+	_ = instruction
+	return ingestDuplicateSummary{
+		FreshPTChunks:  freshPT,
+		FreshSFTChunks: freshSFT,
+		DuplicatePT:    dupPT,
+		DuplicateSFT:   dupSFT,
+	}
+}
+
 func (s *IngestService) buildPreviewSamples(
 	ctx context.Context,
 	sess *ingestSession,
 	stage, instruction, sysPrompt string,
-	useAI bool,
+	useAI, skipDuplicates bool,
+	dupInfo ingestDuplicateSummary,
 ) ([]json.RawMessage, []json.RawMessage, string) {
 	ptChunks, sftPool := splitChunksForDualMode(sess.Chunks)
+	if skipDuplicates && len(dupInfo.FreshPTChunks) > 0 {
+		ptChunks = dupInfo.FreshPTChunks
+	}
+	previewSftPool := sftPool
+	if skipDuplicates {
+		previewSftPool = dupInfo.FreshSFTChunks
+	}
 
 	buildPTPreview := func(limit int) []json.RawMessage {
 		out := make([]json.RawMessage, 0, limit)
@@ -466,10 +553,15 @@ func (s *IngestService) buildPreviewSamples(
 		return directPreview, ptPreviews, ""
 	}
 
+	// 开启跳重且全部 SFT 切片均已存在于历史数据集时，不再消耗预览 AI Token，直接给出友好提示。
+	if skipDuplicates && len(previewSftPool) == 0 && len(sftPool) > 0 {
+		return []json.RawMessage{}, ptPreviews, "检测到全部 SFT 切片均已存在于历史数据集中，已跳过试转预览以节省 AI Token；如需强制重新生成，请取消勾选「跳过已采集过的重复切片」。"
+	}
+
 	// 免 AI 零成本直出：直接将 Git 提交记录转为标准 messages 预览。
 	if !useAI && sess.CommitCount > 0 {
 		previews := make([]json.RawMessage, 0, 3)
-		for _, ch := range sftPool {
+		for _, ch := range previewSftPool {
 			if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
 				previews = append(previews, raw)
 				if len(previews) >= 3 {
@@ -483,7 +575,7 @@ func (s *IngestService) buildPreviewSamples(
 	if s.ai == nil || !s.ai.IsConfigured(ctx) {
 		if sess.CommitCount > 0 {
 			previews := make([]json.RawMessage, 0, 3)
-			for _, ch := range sftPool {
+			for _, ch := range previewSftPool {
 				if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
 					previews = append(previews, raw)
 					if len(previews) >= 3 {
@@ -496,7 +588,7 @@ func (s *IngestService) buildPreviewSamples(
 		return []json.RawMessage{}, ptPreviews, "未配置 OpenAI 兼容接口，暂无法生成 SFT 试转预览；请先配置接口或切为 PT 模式。"
 	}
 
-	samplePool := selectRepresentativeSFTChunks(sftPool, 3)
+	samplePool := selectRepresentativeSFTChunks(previewSftPool, 3)
 	previews := make([]json.RawMessage, 0, 3)
 	var lastErr error
 	for i := 0; i < len(samplePool) && len(previews) < 3 && i < 2; i++ {
@@ -656,7 +748,8 @@ func (s *IngestService) pruneExpiredSessionsLocked() {
 func (s *IngestService) toAnalysisView(
 	sess *ingestSession,
 	stage, reason, sysPrompt, instruction string,
-	aiUsed, useAI bool,
+	aiUsed, useAI, skipDuplicates bool,
+	dupInfo ingestDuplicateSummary,
 	previews []json.RawMessage,
 	ptPreviews []json.RawMessage,
 	warning string,
@@ -666,19 +759,32 @@ func (s *IngestService) toAnalysisView(
 	supportsBoth := canUseBothMode(sess.Chunks, sess.CommitCount, isDirectStandard)
 	defaultSftMax := computeDefaultSftMaxChunks(stage, sftPool, sess.CommitCount, useAI, isDirectStandard)
 
+	dupPT := dupInfo.DuplicatePT
+	dupSFT := dupInfo.DuplicateSFT
+	if isDirectStandard {
+		dupSFT = 0
+	}
+
+	effectivePTChunks := len(ptChunks)
 	effectiveSftChunks := len(sftPool)
+	if skipDuplicates {
+		effectivePTChunks = len(dupInfo.FreshPTChunks)
+		if !isDirectStandard {
+			effectiveSftChunks = len(dupInfo.FreshSFTChunks)
+		}
+	}
 	if defaultSftMax > 0 && defaultSftMax < effectiveSftChunks {
 		effectiveSftChunks = defaultSftMax
 	}
 
-	est := len(ptChunks)
+	est := effectivePTChunks
 	estAICalls := 0
 	if stage == "sft" || stage == "both" {
 		if isDirectStandard {
 			est = directCnt
 			estAICalls = 0
 		} else if !useAI && sess.CommitCount > 0 {
-			est = sess.CommitCount
+			est = effectiveSftChunks
 			estAICalls = 0
 		} else {
 			est = effectiveSftChunks * 2
@@ -701,6 +807,9 @@ func (s *IngestService) toAnalysisView(
 		TotalChunks:         len(sess.Chunks),
 		PtChunkCount:        len(ptChunks),
 		SftChunkCount:       len(sftPool),
+		DuplicatePtChunks:   dupPT,
+		DuplicateSftChunks:  dupSFT,
+		SkipDuplicates:      skipDuplicates,
 		DefaultSftMaxChunks: defaultSftMax,
 		CommitCount:         sess.CommitCount,
 		SamplePaths:         sess.Summary.SamplePaths,

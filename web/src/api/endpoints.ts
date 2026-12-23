@@ -162,7 +162,13 @@ export const ingestApi = {
   },
   rePreview: (
     sessionId: string,
-    payload: { stage: IngestStageMode; instruction: string; systemPrompt: string; useAi?: boolean },
+    payload: {
+      stage: IngestStageMode
+      instruction: string
+      systemPrompt: string
+      useAi?: boolean
+      skipDuplicates?: boolean
+    },
   ) =>
     request<{ analysis: IngestAnalysis }>(
       `/datasets/ingest/${encodeURIComponent(sessionId)}/preview`,
@@ -180,6 +186,7 @@ export const ingestApi = {
       systemPrompt: string
       useAi?: boolean
       maxChunks?: number
+      skipDuplicates?: boolean
     },
   ) =>
     request<{ task: IngestTask; tasks?: IngestTask[] }>(
@@ -249,7 +256,7 @@ export const datasetApi = {
     deduplicate?: boolean
     deleteSources?: boolean
   }) =>
-    request<{ dataset: Dataset }>('/datasets/merge', {
+    request<{ dataset: Dataset; removedDuplicates?: number }>('/datasets/merge', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

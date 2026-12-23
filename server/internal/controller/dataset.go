@@ -71,7 +71,7 @@ func (c *DatasetController) Merge(ctx context.Context, req *datasetv1.MergeDatas
 	if err != nil {
 		return nil, err
 	}
-	ds, err := c.datasetSvc.MergeForUser(ctx, user.ID, service.MergeDatasetsInput{
+	res, err := c.datasetSvc.MergeForUser(ctx, user.ID, service.MergeDatasetsInput{
 		Name:          req.Name,
 		DatasetIDs:    req.DatasetIDs,
 		Deduplicate:   req.Deduplicate,
@@ -80,7 +80,10 @@ func (c *DatasetController) Merge(ctx context.Context, req *datasetv1.MergeDatas
 	if err != nil {
 		return nil, err
 	}
-	return &datasetv1.DatasetRes{Dataset: ds}, nil
+	return &datasetv1.DatasetRes{
+		Dataset:           res.Dataset,
+		RemovedDuplicates: res.RemovedDuplicates,
+	}, nil
 }
 
 func (c *DatasetController) Delete(ctx context.Context, req *datasetv1.DeleteDatasetReq) (*datasetv1.DeleteDatasetRes, error) {

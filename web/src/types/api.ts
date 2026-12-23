@@ -221,6 +221,9 @@ export interface IngestAnalysis {
   totalChunks: number
   ptChunkCount?: number
   sftChunkCount?: number
+  duplicatePtChunks?: number
+  duplicateSftChunks?: number
+  skipDuplicates?: boolean
   defaultSftMaxChunks?: number
   commitCount: number
   samplePaths: string[]

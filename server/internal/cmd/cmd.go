@@ -32,13 +32,14 @@ var Main = gcmd.Command{
 		}
 
 		var (
-			userStore     = store.NewUserStore()
-			datasetStore  = store.NewDatasetStore()
-			ingestStore   = store.NewIngestStore()
-			jobStore      = store.NewJobStore()
-			exportStore   = store.NewExportStore()
-			settingsStore = store.NewSettingsStore()
-			trainerCli    = trainerclient.New(appCfg.TrainerURL, appCfg.TrainerToken)
+			userStore          = store.NewUserStore()
+			datasetStore       = store.NewDatasetStore()
+			datasetSourceStore = store.NewDatasetSourceStore()
+			ingestStore        = store.NewIngestStore()
+			jobStore           = store.NewJobStore()
+			exportStore        = store.NewExportStore()
+			settingsStore      = store.NewSettingsStore()
+			trainerCli         = trainerclient.New(appCfg.TrainerURL, appCfg.TrainerToken)
 
 			authSvc      = service.NewAuthService(appCfg, userStore)
 			aiSvc        = service.NewAIService(appCfg, settingsStore)
@@ -63,6 +64,8 @@ var Main = gcmd.Command{
 			exportCtrl      = controller.NewExportController(exportSvc)
 			compareCtrl     = controller.NewCompareController(compareSvc)
 		)
+		datasetSvc.SetSourceRepo(datasetSourceStore)
+		ingestSvc.SetSourceRepo(datasetSourceStore)
 
 		if err := authSvc.BootstrapAdmin(ctx); err != nil {
 			return err

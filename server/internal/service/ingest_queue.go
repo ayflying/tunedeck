@@ -16,6 +16,7 @@ import (
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/google/uuid"
 
+	"tunedeck/server/internal/model"
 	"tunedeck/server/internal/store"
 )
 
@@ -123,6 +124,10 @@ func (s *IngestService) StartConvertBatch(ctx context.Context, userID int64, ses
 	if in.UseAI != nil {
 		useAI = *in.UseAI
 	}
+	skipDuplicates := sess.SkipDuplicates
+	if in.SkipDuplicates != nil {
+		skipDuplicates = *in.SkipDuplicates
+	}
 
 	if s.repo == nil {
 		return nil, gerror.NewCode(gcode.CodeInternalError, "资料转换任务仓库未初始化")
@@ -131,30 +136,61 @@ func (s *IngestService) StartConvertBatch(ctx context.Context, userID int64, ses
 	ptChunks, sftPool := splitChunksForDualMode(sess.Chunks)
 	aiReady := s.ai != nil && s.ai.IsConfigured(ctx)
 
+	directStdNorm, directStdFmt, directStdCnt, directStdPreview, isDirectStandard := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
+
+	var (
+		skippedPT  int
+		skippedSFT int
+	)
+	if skipDuplicates {
+		if stage == "pt" || stage == "both" {
+			existingPT := s.lookupExistingSourceHashes(ctx, userID, "pt", ptChunks)
+			ptChunks, skippedPT = filterDuplicateChunks(ptChunks, existingPT)
+		}
+		if (stage == "sft" || stage == "both") && !isDirectStandard {
+			existingSFT := s.lookupExistingSourceHashes(ctx, userID, "sft", sftPool)
+			sftPool, skippedSFT = filterDuplicateChunks(sftPool, existingSFT)
+		}
+	}
+
 	type enqueuePlan struct {
 		name          string
 		stage         string
 		chunks        []SourceChunk
 		poolTotal     int
+		skippedDup    int
 		directNorm    []byte
 		directFmt     string
 		directCnt     int
 		directPreview []json.RawMessage
+		directSources []model.DatasetSampleSource
 		isDirectSFT   bool
 	}
 
 	buildSFTPlan := func(dsName string) (*enqueuePlan, error) {
+		if !isDirectStandard && len(sftPool) == 0 {
+			return nil, nil
+		}
 		selected := selectRepresentativeSFTChunks(sftPool, in.MaxChunks)
-		directNorm, directFmt, directCnt, directPreview, isDirectSFT := tryDetectDirectStandardSFT(sess.Summary.Docs, instruction)
-		// 若是 SFT 且用户选择了「免 AI 零成本直出」（或未配置 AI 但有 Git Commit 历史），直接由提交记录组装标准 messages。
+		directNorm, directFmt, directCnt, directPreview, isDirectSFT := directStdNorm, directStdFmt, directStdCnt, directStdPreview, isDirectStandard
+		var directSources []model.DatasetSampleSource
+		// 若是 SFT 且用户选择了「免 AI 零成本直出」（或未配置 AI 但有 Git Commit 历史），直接由提交记录组装标准 messages 并记录每条原文指纹。
 		if !isDirectSFT && sess.CommitCount > 0 && (!useAI || !aiReady) {
 			var buf bytes.Buffer
 			preview := make([]json.RawMessage, 0, 3)
+			directSources = make([]model.DatasetSampleSource, 0, len(selected))
 			cnt := 0
 			for _, ch := range selected {
 				if raw, ok := buildDirectCommitSFTSample(ch, instruction, sysPrompt); ok {
 					buf.Write(raw)
 					buf.WriteByte('\n')
+					directSources = append(directSources, model.DatasetSampleSource{
+						LineNo:     cnt,
+						Stage:      "sft",
+						SourceHash: chunkSourceHash(ch),
+						SampleHash: computeSampleHash(raw),
+						SourcePath: ch.SourcePath,
+					})
 					cnt++
 					if len(preview) < 3 {
 						preview = append(preview, raw)
@@ -180,10 +216,12 @@ func (s *IngestService) StartConvertBatch(ctx context.Context, userID int64, ses
 			stage:         "sft",
 			chunks:        selected,
 			poolTotal:     len(sftPool),
+			skippedDup:    skippedSFT,
 			directNorm:    directNorm,
 			directFmt:     directFmt,
 			directCnt:     directCnt,
 			directPreview: directPreview,
+			directSources: directSources,
 			isDirectSFT:   isDirectSFT,
 		}, nil
 	}
@@ -195,29 +233,44 @@ func (s *IngestService) StartConvertBatch(ctx context.Context, userID int64, ses
 		if sftErr != nil {
 			return nil, sftErr
 		}
-		plans = append(plans,
-			&enqueuePlan{
-				name:      name + "-PT",
-				stage:     "pt",
-				chunks:    ptChunks,
-				poolTotal: len(ptChunks),
-			},
-			sftPlan,
-		)
+		if len(ptChunks) > 0 {
+			plans = append(plans, &enqueuePlan{
+				name:       name + "-PT",
+				stage:      "pt",
+				chunks:     ptChunks,
+				poolTotal:  len(ptChunks),
+				skippedDup: skippedPT,
+			})
+		}
+		if sftPlan != nil {
+			plans = append(plans, sftPlan)
+		}
 	case "pt":
-		selectedPT := applyChunkLimit(ptChunks, in.MaxChunks)
-		plans = append(plans, &enqueuePlan{
-			name:      name,
-			stage:     "pt",
-			chunks:    selectedPT,
-			poolTotal: len(ptChunks),
-		})
+		if len(ptChunks) > 0 {
+			selectedPT := applyChunkLimit(ptChunks, in.MaxChunks)
+			plans = append(plans, &enqueuePlan{
+				name:       name,
+				stage:      "pt",
+				chunks:     selectedPT,
+				poolTotal:  len(ptChunks),
+				skippedDup: skippedPT,
+			})
+		}
 	default:
 		sftPlan, sftErr := buildSFTPlan(name)
 		if sftErr != nil {
 			return nil, sftErr
 		}
-		plans = append(plans, sftPlan)
+		if sftPlan != nil {
+			plans = append(plans, sftPlan)
+		}
+	}
+
+	if len(plans) == 0 {
+		return nil, gerror.NewCode(
+			gcode.CodeInvalidOperation,
+			"全部切片均已存在于你的历史数据集中，已自动跳过（未消耗 AI Token）；如需强制重新生成，请取消勾选「跳过已采集过的重复切片」",
+		)
 	}
 
 	snapshots := make([]IngestTaskSnapshot, 0, len(plans))
@@ -239,7 +292,7 @@ func (s *IngestService) StartConvertBatch(ctx context.Context, userID int64, ses
 			return nil, saveErr
 		}
 		if plan.isDirectSFT {
-			if cacheErr := saveIngestDirectCache(absWorkDir, plan.directNorm, plan.directFmt, plan.directCnt, plan.directPreview); cacheErr != nil {
+			if cacheErr := saveIngestDirectCache(absWorkDir, plan.directNorm, plan.directFmt, plan.directCnt, plan.directPreview, plan.directSources); cacheErr != nil {
 				_ = os.RemoveAll(absWorkDir)
 				return nil, cacheErr
 			}
@@ -248,6 +301,9 @@ func (s *IngestService) StartConvertBatch(ctx context.Context, userID int64, ses
 		chunkSummary := fmt.Sprintf("共 %d 个切片（全量）", len(plan.chunks))
 		if len(plan.chunks) < plan.poolTotal {
 			chunkSummary = fmt.Sprintf("已跨模块精选 %d/%d 个切片", len(plan.chunks), plan.poolTotal)
+		}
+		if plan.skippedDup > 0 {
+			chunkSummary += fmt.Sprintf("，已跳过 %d 个历史重复切片（节省 AI Token）", plan.skippedDup)
 		}
 
 		rec := &store.IngestTaskRecord{
@@ -382,7 +438,7 @@ func (s *IngestService) ResumeTask(ctx context.Context, userID int64, taskID str
 		return nil, gerror.NewCode(gcode.CodeInvalidOperation, "该任务的切片断点文件不存在或已清理，请重新采集导入")
 	}
 	if rec.Stage == "sft" {
-		if _, _, _, _, isDirect := loadIngestDirectCache(absWorkDir); !isDirect && (s.ai == nil || !s.ai.IsConfigured(ctx)) {
+		if _, _, _, _, _, isDirect := loadIngestDirectCache(absWorkDir); !isDirect && (s.ai == nil || !s.ai.IsConfigured(ctx)) {
 			return nil, gerror.NewCode(gcode.CodeInvalidOperation, "请先配置 OpenAI 兼容接口后再续跑 SFT 转换任务")
 		}
 	}
@@ -487,18 +543,20 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 	rec.TotalChunks = len(chunks)
 
 	var (
-		normalized []byte
-		format     string
-		count      int
-		preview    []json.RawMessage
+		normalized    []byte
+		format        string
+		count         int
+		preview       []json.RawMessage
+		sampleSources []model.DatasetSampleSource
 	)
 
-	directNorm, directFmt, directCnt, directPreview, isDirectSFT := loadIngestDirectCache(absWorkDir)
+	directNorm, directFmt, directCnt, directPreview, directSources, isDirectSFT := loadIngestDirectCache(absWorkDir)
 
 	if rec.Stage == "pt" {
 		format = "text"
 		var buf bytes.Buffer
 		preview = make([]json.RawMessage, 0, 3)
+		sampleSources = make([]model.DatasetSampleSource, 0, len(chunks))
 		for i, ch := range chunks {
 			if taskCtx.Err() != nil {
 				if parentCtx.Err() != nil {
@@ -512,6 +570,13 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 			lineBytes, _ := json.Marshal(map[string]string{"text": ch.Content})
 			buf.Write(lineBytes)
 			buf.WriteByte('\n')
+			sampleSources = append(sampleSources, model.DatasetSampleSource{
+				LineNo:     count,
+				Stage:      "pt",
+				SourceHash: chunkSourceHash(ch),
+				SampleHash: computeSampleHash(lineBytes),
+				SourcePath: ch.SourcePath,
+			})
 			count++
 			if len(preview) < 3 {
 				preview = append(preview, json.RawMessage(lineBytes))
@@ -528,6 +593,7 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 		format = directFmt
 		count = directCnt
 		preview = directPreview
+		sampleSources = directSources
 		rec.ProcessedChunks = len(chunks)
 		rec.GeneratedSamples = count
 		rec.Progress = 95.0
@@ -558,11 +624,19 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 		}
 		var buf bytes.Buffer
 		preview = make([]json.RawMessage, 0, 3)
-		for _, item := range samples {
-			buf.Write(item)
+		sampleSources = make([]model.DatasetSampleSource, 0, len(samples))
+		for idx, item := range samples {
+			buf.Write(item.Raw)
 			buf.WriteByte('\n')
+			sampleSources = append(sampleSources, model.DatasetSampleSource{
+				LineNo:     idx,
+				Stage:      "sft",
+				SourceHash: item.SourceHash,
+				SampleHash: computeSampleHash(item.Raw),
+				SourcePath: item.SourcePath,
+			})
 			if len(preview) < 3 {
-				preview = append(preview, item)
+				preview = append(preview, item.Raw)
 			}
 		}
 		normalized = buf.Bytes()
@@ -583,7 +657,9 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 		return
 	}
 	filename := sanitizeOutputFilename(rec.Name) + ".jsonl"
-	ds, err := s.datasets.SaveNormalized(context.Background(), rec.UserID, rec.Name, filename, format, normalized, count, preview)
+	ds, err := s.datasets.SaveNormalizedWithSources(
+		context.Background(), rec.UserID, rec.Name, filename, format, normalized, count, preview, sampleSources,
+	)
 	if err != nil {
 		finishErr("failed", "保存生成的数据集失败: "+err.Error())
 		return
@@ -611,6 +687,13 @@ func (s *IngestService) executePersistedTask(parentCtx context.Context, rec *sto
 	}
 }
 
+// synthesizedSample 携带单条 AI 合成样本及其来源切片指纹，确保落库时每行都准确绑定原文溯源。
+type synthesizedSample struct {
+	Raw        json.RawMessage
+	SourceHash string
+	SourcePath string
+}
+
 // synthesizeAllSFTWithCheckpoint 结合磁盘断点缓存进行 3 并发 AI 合成：
 // 跳过已落盘的切片序号，每完成 1 块立即原子落盘并回写进度，重启后绝不重复烧 Token。
 func (s *IngestService) synthesizeAllSFTWithCheckpoint(
@@ -621,7 +704,7 @@ func (s *IngestService) synthesizeAllSFTWithCheckpoint(
 	persist func(),
 	appendLog func(string),
 	chunks []SourceChunk,
-) ([]json.RawMessage, error) {
+) ([]synthesizedSample, error) {
 	cached := loadChunkResults(workDir)
 	ordered := make([][]json.RawMessage, len(chunks))
 	todo := make([]SourceChunk, 0, len(chunks))
@@ -641,6 +724,25 @@ func (s *IngestService) synthesizeAllSFTWithCheckpoint(
 		}
 	}
 
+	flattenOrdered := func() []synthesizedSample {
+		all := make([]synthesizedSample, 0, totalSample)
+		for i, list := range ordered {
+			if len(list) == 0 {
+				continue
+			}
+			srcHash := chunkSourceHash(chunks[i])
+			srcPath := chunks[i].SourcePath
+			for _, raw := range list {
+				all = append(all, synthesizedSample{
+					Raw:        raw,
+					SourceHash: srcHash,
+					SourcePath: srcPath,
+				})
+			}
+		}
+		return all
+	}
+
 	if processed > 0 {
 		appendLog(fmt.Sprintf("已从断点恢复 %d/%d 个已完成切片（累计 %d 条样本），跳过重复请求", processed, len(chunks), totalSample))
 		taskMu.Lock()
@@ -652,11 +754,7 @@ func (s *IngestService) synthesizeAllSFTWithCheckpoint(
 	}
 
 	if len(todo) == 0 {
-		all := make([]json.RawMessage, 0, totalSample)
-		for _, list := range ordered {
-			all = append(all, list...)
-		}
-		return all, nil
+		return flattenOrdered(), nil
 	}
 
 	const workerCount = 3
@@ -737,10 +835,7 @@ func (s *IngestService) synthesizeAllSFTWithCheckpoint(
 	if taskCtx.Err() != nil {
 		return nil, taskCtx.Err()
 	}
-	all := make([]json.RawMessage, 0, totalSample)
-	for _, list := range ordered {
-		all = append(all, list...)
-	}
+	all := flattenOrdered()
 	if len(all) == 0 && lastErr != nil {
 		return nil, fmt.Errorf("全部 %d 个切片合成均失败，最后错误: %v", failedCount, lastErr)
 	}

@@ -55,23 +55,25 @@ type AnalyzeIngestRes struct {
 }
 
 type RePreviewIngestReq struct {
-	g.Meta       `path:"/datasets/ingest/{id}/preview" method:"post" tags:"智能导入" summary:"用户手动纠正训练模式或修改要求后，重新试转预览"`
-	ID           string `json:"id" in:"path" v:"required#缺少分析会话 ID"`
-	Stage        string `json:"stage" v:"required#请选择训练模式（both、sft 或 pt）"`
-	Instruction  string `json:"instruction"`
-	SystemPrompt string `json:"systemPrompt"`
-	UseAI        *bool  `json:"useAi" dc:"可选，SFT 模式下是否由 AI 润色；设为 false 可从 Git 提交记录零成本直出"`
+	g.Meta         `path:"/datasets/ingest/{id}/preview" method:"post" tags:"智能导入" summary:"用户手动纠正训练模式或修改要求后，重新试转预览"`
+	ID             string `json:"id" in:"path" v:"required#缺少分析会话 ID"`
+	Stage          string `json:"stage" v:"required#请选择训练模式（both、sft 或 pt）"`
+	Instruction    string `json:"instruction"`
+	SystemPrompt   string `json:"systemPrompt"`
+	UseAI          *bool  `json:"useAi" dc:"可选，SFT 模式下是否由 AI 润色；设为 false 可从 Git 提交记录零成本直出"`
+	SkipDuplicates *bool  `json:"skipDuplicates" dc:"可选，是否跳过历史已采集过的重复原文切片（默认 true，节省 AI Token）"`
 }
 
 type StartConvertIngestReq struct {
-	g.Meta       `path:"/datasets/ingest/{id}/convert" method:"post" tags:"智能导入" summary:"确认方案后启动后台异步转换并自动入库（both 模式自动拆分为 PT + SFT 双任务）"`
-	ID           string `json:"id" in:"path" v:"required#缺少分析会话 ID"`
-	Name         string `json:"name"`
-	Stage        string `json:"stage"`
-	Instruction  string `json:"instruction"`
-	SystemPrompt string `json:"systemPrompt"`
-	UseAI        *bool  `json:"useAi" dc:"可选，SFT 模式下是否由 AI 润色；设为 false 可从 Git 提交记录零成本直出"`
-	MaxChunks    int    `json:"maxChunks" dc:"可选，SFT 最大处理切片数；留空或 0 表示处理全部"`
+	g.Meta         `path:"/datasets/ingest/{id}/convert" method:"post" tags:"智能导入" summary:"确认方案后启动后台异步转换并自动入库（both 模式自动拆分为 PT + SFT 双任务）"`
+	ID             string `json:"id" in:"path" v:"required#缺少分析会话 ID"`
+	Name           string `json:"name"`
+	Stage          string `json:"stage"`
+	Instruction    string `json:"instruction"`
+	SystemPrompt   string `json:"systemPrompt"`
+	UseAI          *bool  `json:"useAi" dc:"可选，SFT 模式下是否由 AI 润色；设为 false 可从 Git 提交记录零成本直出"`
+	MaxChunks      int    `json:"maxChunks" dc:"可选，SFT 最大处理切片数；留空或 0 表示处理全部"`
+	SkipDuplicates *bool  `json:"skipDuplicates" dc:"可选，是否跳过历史已采集过的重复原文切片（默认 true，节省 AI Token）"`
 }
 
 type IngestTaskRes struct {

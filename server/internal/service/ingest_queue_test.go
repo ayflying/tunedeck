@@ -14,19 +14,33 @@ import (
 )
 
 type fakeIngestDatasetSaver struct {
-	saved []*model.Dataset
+	saved        []*model.Dataset
+	savedSources [][]model.DatasetSampleSource
+	sourceRepo   DatasetSourceRepo
 }
 
 func (f *fakeIngestDatasetSaver) SaveNormalized(
-	_ context.Context,
+	ctx context.Context,
+	userID int64,
+	name, filename, format string,
+	normalized []byte,
+	count int,
+	preview []json.RawMessage,
+) (*model.Dataset, error) {
+	return f.SaveNormalizedWithSources(ctx, userID, name, filename, format, normalized, count, preview, nil)
+}
+
+func (f *fakeIngestDatasetSaver) SaveNormalizedWithSources(
+	ctx context.Context,
 	userID int64,
 	name, filename, format string,
 	normalized []byte,
 	count int,
 	_ []json.RawMessage,
+	sources []model.DatasetSampleSource,
 ) (*model.Dataset, error) {
 	ds := &model.Dataset{
-		ID:          "ds-mock",
+		ID:          "ds-mock-" + string(rune('a'+len(f.saved))),
 		UserID:      userID,
 		Name:        name,
 		Filename:    filename,
@@ -35,6 +49,21 @@ func (f *fakeIngestDatasetSaver) SaveNormalized(
 		SizeBytes:   int64(len(normalized)),
 	}
 	f.saved = append(f.saved, ds)
+	cpSources := make([]model.DatasetSampleSource, len(sources))
+	for i, s := range sources {
+		s.DatasetID = ds.ID
+		s.UserID = userID
+		if s.Stage == "" {
+			s.Stage = datasetStageFromFormat(format)
+		}
+		cpSources[i] = s
+	}
+	f.savedSources = append(f.savedSources, cpSources)
+	if f.sourceRepo != nil && len(cpSources) > 0 {
+		if err := f.sourceRepo.BatchInsert(ctx, cpSources); err != nil {
+			return nil, err
+		}
+	}
 	return ds, nil
 }
 

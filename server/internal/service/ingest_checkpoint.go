@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/gogf/gf/v2/errors/gerror"
+
+	"tunedeck/server/internal/model"
 )
 
 // ingestCheckpointManifest 保存免 AI 直接归一化标准 SFT 文件的磁盘元数据（便于排队与断点恢复）。
@@ -43,8 +45,15 @@ func loadIngestChunks(workDir string) ([]SourceChunk, error) {
 	return chunks, nil
 }
 
-// saveIngestDirectCache 保存免 AI 直入的标准 SFT 文件内容与元数据。
-func saveIngestDirectCache(workDir string, norm []byte, format string, count int, preview []json.RawMessage) error {
+// saveIngestDirectCache 保存免 AI 直入的标准 SFT 文件内容、元数据与行级原文指纹（支持重启后完整入库）。
+func saveIngestDirectCache(
+	workDir string,
+	norm []byte,
+	format string,
+	count int,
+	preview []json.RawMessage,
+	sources []model.DatasetSampleSource,
+) error {
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return gerror.Wrap(err, "创建标准数据断点目录失败")
 	}
@@ -59,24 +68,40 @@ func saveIngestDirectCache(workDir string, norm []byte, format string, count int
 	if err != nil {
 		return gerror.Wrap(err, "序列化标准数据元信息失败")
 	}
-	return writeFileAtomic(filepath.Join(workDir, "direct_meta.json"), metaRaw)
+	if err = writeFileAtomic(filepath.Join(workDir, "direct_meta.json"), metaRaw); err != nil {
+		return err
+	}
+	if len(sources) > 0 {
+		srcRaw, err := json.Marshal(sources)
+		if err != nil {
+			return gerror.Wrap(err, "序列化样本原文指纹失败")
+		}
+		if err = writeFileAtomic(filepath.Join(workDir, "direct_sources.json"), srcRaw); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// loadIngestDirectCache 尝试加载免 AI 直入的标准 SFT 缓存；不存在时返回 ok=false。
-func loadIngestDirectCache(workDir string) ([]byte, string, int, []json.RawMessage, bool) {
+// loadIngestDirectCache 尝试加载免 AI 直入的标准 SFT 缓存及可选行级原文指纹；不存在时返回 ok=false。
+func loadIngestDirectCache(workDir string) ([]byte, string, int, []json.RawMessage, []model.DatasetSampleSource, bool) {
 	metaRaw, err := os.ReadFile(filepath.Join(workDir, "direct_meta.json"))
 	if err != nil {
-		return nil, "", 0, nil, false
+		return nil, "", 0, nil, nil, false
 	}
 	var meta ingestDirectMeta
 	if err = json.Unmarshal(metaRaw, &meta); err != nil {
-		return nil, "", 0, nil, false
+		return nil, "", 0, nil, nil, false
 	}
 	norm, err := os.ReadFile(filepath.Join(workDir, "direct.jsonl"))
 	if err != nil {
-		return nil, "", 0, nil, false
+		return nil, "", 0, nil, nil, false
 	}
-	return norm, meta.Format, meta.Count, meta.Preview, true
+	var sources []model.DatasetSampleSource
+	if srcRaw, readErr := os.ReadFile(filepath.Join(workDir, "direct_sources.json")); readErr == nil {
+		_ = json.Unmarshal(srcRaw, &sources)
+	}
+	return norm, meta.Format, meta.Count, meta.Preview, sources, true
 }
 
 // saveChunkResult 将单个已完成切片的 SFT 样本原子落盘，容器重启后跳过该切片避免重复消耗 Token。

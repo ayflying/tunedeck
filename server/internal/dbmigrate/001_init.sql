@@ -37,6 +37,26 @@ CREATE TABLE IF NOT EXISTS td_datasets (
 
 CREATE INDEX IF NOT EXISTS idx_td_datasets_user_created ON td_datasets(user_id, created_at DESC);
 
+-- 数据集样本原文指纹溯源表：
+-- 1) 采集前按 (user_id, stage, source_hash) 快速识别并跳过历史已处理切片，直接节省 AI Token；
+-- 2) 合并数据集时按原文指纹分组去重，即使 AI 润色措辞不同也能稳定消重并继承到合并后的新数据集；
+-- 3) 外键级联删除：删除旧数据集时自动清理其指纹记录，删旧重采不受阻碍。
+CREATE TABLE IF NOT EXISTS td_dataset_sample_sources (
+    dataset_id  VARCHAR(36) NOT NULL REFERENCES td_datasets(id) ON DELETE CASCADE,
+    user_id     BIGINT      NOT NULL REFERENCES td_users(id) ON DELETE CASCADE,
+    stage       VARCHAR(16) NOT NULL DEFAULT 'sft',
+    line_no     INT         NOT NULL,
+    source_hash VARCHAR(64) NOT NULL DEFAULT '',
+    sample_hash VARCHAR(64) NOT NULL DEFAULT '',
+    source_path TEXT        NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (dataset_id, line_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_td_ds_sources_user_stage_hash
+    ON td_dataset_sample_sources(user_id, stage, source_hash)
+    WHERE source_hash <> '';
+
 CREATE TABLE IF NOT EXISTS td_train_jobs (
     id               VARCHAR(36)  PRIMARY KEY,
     user_id          BIGINT       NOT NULL REFERENCES td_users(id) ON DELETE CASCADE,

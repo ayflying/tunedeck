@@ -55,6 +55,7 @@ const willUseChunkedUpload = computed(
 const analysis = ref<IngestAnalysis | null>(null)
 const editStage = ref<IngestStageMode>('both')
 const editUseAi = ref(true)
+const editSkipDuplicates = ref(true)
 const editName = ref('')
 const editInstruction = ref('')
 const editSystemPrompt = ref('')
@@ -77,18 +78,48 @@ const sftPoolCount = computed(() => {
   return analysis.value.sftChunkCount ?? analysis.value.totalChunks
 })
 
+const duplicatePtCount = computed(() => analysis.value?.duplicatePtChunks ?? 0)
+const duplicateSftCount = computed(() => analysis.value?.duplicateSftChunks ?? 0)
+
+const activePtPoolCount = computed(() =>
+  Math.max(0, ptPoolCount.value - (editSkipDuplicates.value ? duplicatePtCount.value : 0)),
+)
+
+const activeSftPoolCount = computed(() =>
+  Math.max(0, sftPoolCount.value - (editSkipDuplicates.value ? duplicateSftCount.value : 0)),
+)
+
 const effectiveChunkCount = computed(() => {
   if (!analysis.value) return 0
-  const baseTotal = editStage.value === 'pt' ? ptPoolCount.value : sftPoolCount.value
+  const baseTotal = editStage.value === 'pt' ? activePtPoolCount.value : activeSftPoolCount.value
   if (parsedMaxChunks.value > 0 && parsedMaxChunks.value < baseTotal) {
     return parsedMaxChunks.value
   }
   return baseTotal
 })
 
+const hasRelevantDuplicates = computed(() => {
+  if (editStage.value === 'pt') return duplicatePtCount.value > 0
+  if (editStage.value === 'sft') return duplicateSftCount.value > 0
+  return duplicatePtCount.value > 0 || duplicateSftCount.value > 0
+})
+
+const hasRemainingChunks = computed(() => {
+  if (!analysis.value) return false
+  if (editStage.value === 'both') {
+    return activePtPoolCount.value > 0 || effectiveChunkCount.value > 0
+  }
+  return effectiveChunkCount.value > 0
+})
+
 const effectiveAiCalls = computed(() => {
   if (!analysis.value || editStage.value === 'pt') return 0
   if (analysis.value.supportsDirectSft && !editUseAi.value) return 0
+  const allSftSkippedOnServer =
+    duplicateSftCount.value > 0 && sftPoolCount.value <= duplicateSftCount.value
+  if (allSftSkippedOnServer && !editSkipDuplicates.value && editUseAi.value) {
+    return effectiveChunkCount.value
+  }
   if ((analysis.value.estimatedAiCalls ?? 0) <= 0 && (analysis.value.defaultSftMaxChunks ?? 0) <= 0 && !analysis.value.aiUsed) {
     // 现成标准 SFT JSONL 或未配置 AI 时免调用 AI
     return 0
@@ -266,6 +297,7 @@ function applyAnalysis(data: IngestAnalysis, resetLimit = false) {
   analysis.value = data
   editStage.value = data.recommendedStage || 'sft'
   editUseAi.value = data.useAi
+  editSkipDuplicates.value = data.skipDuplicates ?? true
   editName.value = data.name
   editInstruction.value = data.instruction
   editSystemPrompt.value = data.systemPrompt
@@ -294,6 +326,7 @@ async function handleRePreview(targetStage?: IngestStageMode, targetUseAi?: bool
       instruction: editInstruction.value.trim(),
       systemPrompt: editSystemPrompt.value.trim(),
       useAi: editUseAi.value,
+      skipDuplicates: editSkipDuplicates.value,
     })
     applyAnalysis(res.analysis, stageChanged)
   } catch (err) {
@@ -315,6 +348,7 @@ async function handleStartConvert() {
       systemPrompt: editSystemPrompt.value.trim(),
       useAi: editUseAi.value,
       maxChunks: parsedMaxChunks.value > 0 ? parsedMaxChunks.value : undefined,
+      skipDuplicates: editSkipDuplicates.value,
     })
     const createdList = res.tasks && res.tasks.length > 0 ? res.tasks : [res.task]
     for (const item of createdList) {
@@ -757,7 +791,7 @@ onUnmounted(() => {
             <span>来源：{{ analysis.sourceLabel }}</span>
             <span>有效文件：{{ analysis.totalFiles }}（已过滤噪音 {{ analysis.skippedFiles }}）</span>
             <span>总字符：{{ analysis.totalChars.toLocaleString() }}</span>
-            <span>PT 块数：{{ ptPoolCount }}</span>
+            <span>PT 块数：{{ activePtPoolCount }}<template v-if="duplicatePtCount > 0">（原 {{ ptPoolCount }}）</template></span>
             <span v-if="editStage !== 'pt'">SFT 切片：{{ effectiveChunkCount }} / {{ sftPoolCount }}</span>
             <span>
               预计调 AI：{{
@@ -769,6 +803,27 @@ onUnmounted(() => {
           </div>
         </div>
         <button type="button" class="btn btn-sm" @click="analysis = null">关闭预览</button>
+      </div>
+
+      <div v-if="hasRelevantDuplicates" class="dedup-bar">
+        <div class="dedup-text">
+          <strong>指纹查重提示：</strong>
+          <template v-if="editStage === 'pt'">
+            命中 {{ duplicatePtCount }}/{{ ptPoolCount }} 块历史已采集 PT 切片
+          </template>
+          <template v-else-if="editStage === 'sft'">
+            命中 {{ duplicateSftCount }}/{{ sftPoolCount }} 块历史已采集 SFT 切片
+          </template>
+          <template v-else>
+            命中 PT 重复 {{ duplicatePtCount }}/{{ ptPoolCount }} 块、SFT 重复 {{ duplicateSftCount }}/{{ sftPoolCount }} 块
+          </template>
+          <span v-if="editSkipDuplicates">，已自动过滤避免重复消耗 AI Token</span>
+          <span v-else>，当前将强制重新生成全部切片</span>
+        </div>
+        <label class="dedup-check">
+          <input v-model="editSkipDuplicates" type="checkbox" />
+          <span>跳过已采集过的重复切片（省 AI Token）</span>
+        </label>
       </div>
 
       <div v-if="analysis.truncationNotice" class="alert-warn">
@@ -831,24 +886,34 @@ onUnmounted(() => {
           <span class="badge badge-running">数据集 1 · PT</span>
           <strong class="mono">{{ (editName || analysis.name) + '-PT' }}</strong>
           <span class="hint" style="margin: 0">
-            全量 {{ ptPoolCount }} 条原始源码/文档片段 · <code>text</code> · 0 Token 秒级入库
+            <template v-if="activePtPoolCount > 0">
+              待处理 {{ activePtPoolCount }} 条原始源码/文档片段 · <code>text</code> · 0 Token 秒级入库
+            </template>
+            <template v-else>
+              全部 {{ ptPoolCount }} 块均已存在，自动跳过（本次仅生成 SFT）
+            </template>
           </span>
         </div>
         <div class="dual-plan-item">
           <span class="badge badge-succeeded">数据集 2 · SFT</span>
           <strong class="mono">{{ (editName || analysis.name) + '-SFT' }}</strong>
           <span class="hint" style="margin: 0">
-            {{
-              analysis.supportsDirectSft
-                ? `基于 ${effectiveChunkCount} 条 Git 提交历史`
-                : `跨模块精选 ${effectiveChunkCount}/${sftPoolCount} 块`
-            }}
-            · 预计约 {{ effectiveEstimatedSamples }} 条 <code>messages</code> ·
-            {{
-              effectiveAiCalls > 0
-                ? `调 AI ${effectiveAiCalls} 次（${formatDurationHint(effectiveAiSeconds)}）`
-                : '0 Token 秒级入库'
-            }}
+            <template v-if="effectiveChunkCount > 0">
+              {{
+                analysis.supportsDirectSft
+                  ? `基于 ${effectiveChunkCount} 条 Git 提交历史`
+                  : `待处理 ${effectiveChunkCount}/${activeSftPoolCount} 块`
+              }}
+              · 预计约 {{ effectiveEstimatedSamples }} 条 <code>messages</code> ·
+              {{
+                effectiveAiCalls > 0
+                  ? `调 AI ${effectiveAiCalls} 次（${formatDurationHint(effectiveAiSeconds)}）`
+                  : '0 Token 秒级入库'
+              }}
+            </template>
+            <template v-else>
+              全部 {{ sftPoolCount }} 块均已存在，自动跳过（0 Token，本次仅生成 PT）
+            </template>
           </span>
         </div>
       </div>
@@ -948,26 +1013,37 @@ onUnmounted(() => {
 
       <div class="confirm-bar">
         <span class="hint">
-          确认模式和预览样本符合预期后点击生成；后台异步处理期间可继续浏览其他页面。
+          <template v-if="!hasRemainingChunks">
+            当前所选模式下全部切片均已存在于历史数据集中，无需重复生成；如需强制重采请取消勾选上方「跳过已采集过的重复切片」。
+          </template>
+          <template v-else>
+            确认模式和预览样本符合预期后点击生成；后台异步处理期间可继续浏览其他页面。
+          </template>
         </span>
         <button
           type="button"
           class="btn btn-primary"
           :class="{ 'is-loading': converting }"
-          :disabled="converting || previewing"
+          :disabled="converting || previewing || !hasRemainingChunks"
           @click="handleStartConvert"
         >
           <span v-if="converting" class="btn-spinner" aria-hidden="true" />
           {{
             converting
               ? '正在启动…'
-              : editStage === 'both'
-                ? `一键拆分生成 PT（${ptPoolCount} 块）+ SFT（${effectiveChunkCount} 块）`
-                : effectiveChunkCount < (editStage === 'pt' ? ptPoolCount : sftPoolCount)
-                  ? `确认采用 ${editStage.toUpperCase()} 模式，处理精选 ${effectiveChunkCount}/${
-                      editStage === 'pt' ? ptPoolCount : sftPoolCount
-                    } 块`
-                  : `确认采用 ${editStage.toUpperCase()} 模式，全量生成（${effectiveChunkCount} 块）`
+              : !hasRemainingChunks
+                ? '全部切片均已采集过（无需重复生成）'
+                : editStage === 'both'
+                  ? activePtPoolCount > 0 && effectiveChunkCount > 0
+                    ? `一键拆分生成 PT（${activePtPoolCount} 块）+ SFT（${effectiveChunkCount} 块）`
+                    : activePtPoolCount > 0
+                      ? `仅生成增量 PT（${activePtPoolCount} 块，SFT 已全部跳过）`
+                      : `仅生成增量 SFT（${effectiveChunkCount} 块，PT 已全部跳过）`
+                  : effectiveChunkCount < (editStage === 'pt' ? activePtPoolCount : activeSftPoolCount)
+                    ? `确认采用 ${editStage.toUpperCase()} 模式，处理精选 ${effectiveChunkCount}/${
+                        editStage === 'pt' ? activePtPoolCount : activeSftPoolCount
+                      } 块`
+                    : `确认采用 ${editStage.toUpperCase()} 模式，生成 ${effectiveChunkCount} 块`
           }}
         </button>
       </div>
@@ -1464,6 +1540,33 @@ onUnmounted(() => {
 .upload-track {
   max-width: none;
   height: 6px;
+}
+
+.dedup-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.dedup-text strong {
+  color: var(--ink-primary);
+}
+
+.dedup-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  cursor: pointer;
 }
 
 @media (max-width: 860px) {
